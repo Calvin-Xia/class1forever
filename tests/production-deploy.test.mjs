@@ -452,3 +452,14 @@ test('EdgeOne final HTML must be the current build, even when compatibility retu
         /EDGEONE_PAGE_BUILD_MISMATCH/);
     assert.throws(() => assertEdgeonePage({ status: 404, bytes: expected }, expected), /EDGEONE_PAGE_UNAVAILABLE/);
 });
+
+test('only preview accepts the exact Makers tag before the closing head', () => {
+    const marker = '<script defer src="https://cdnstatic.tencentcs.com/edgeone/pages/assets/unified.js" data-set=""></script>';
+    const expected = Buffer.from('<head></head><body>new</body>');
+    const page = (tag, body = 'new') => ({ status: 200, bytes: Buffer.from(`<head>${tag}</head><body>${body}</body>`) });
+    assertEdgeonePage(page(marker), expected, { preview: true });
+    assert.throws(() => assertEdgeonePage(page(marker), expected), /EDGEONE_PAGE_BUILD_MISMATCH/);
+    for (const invalid of [page(marker, 'old'), page(marker + marker), page(marker.replace('unified', 'other'))]) {
+        assert.throws(() => assertEdgeonePage(invalid, expected, { preview: true }), /EDGEONE_PAGE_BUILD_MISMATCH/);
+    }
+});

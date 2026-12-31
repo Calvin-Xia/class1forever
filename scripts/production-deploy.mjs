@@ -342,9 +342,13 @@ export async function deployEdgeone(directory, label, environment = 'production'
 }
 
 // 兼容包与最终包共用 JS、CSS 和 API，只有首页本身能证明切换完成。
-export function assertEdgeonePage(response, expected) {
+export function assertEdgeonePage(response, expected, { preview = false } = {}) {
     check(response.status === 200, 'EDGEONE_PAGE_UNAVAILABLE');
-    check(digest(response.bytes) === digest(expected), 'EDGEONE_PAGE_BUILD_MISMATCH');
+    if (response.bytes.equals(expected)) return;
+    // Makers 临时域会在 </head> 前插入这一个固定标签。仅预览允许这个精确变体。
+    const marker = '<script defer src="https://cdnstatic.tencentcs.com/edgeone/pages/assets/unified.js" data-set=""></script>';
+    check(preview && response.bytes.equals(Buffer.from(expected.toString('utf8').replace('</head>', marker + '</head>'))),
+        'EDGEONE_PAGE_BUILD_MISMATCH');
 }
 
 function expectedEdgeonePage() {
@@ -380,7 +384,7 @@ async function verifyPreview() {
     const before = read('before.json');
     const response = await get('/api/map/public');
     check(response.status === 200 && response.headers['cache-control'] === 'no-store' && response.headers['x-data-release'] === before.public.release && isDeepStrictEqual(JSON.parse(response.bytes), before.public.data), 'PREVIEW_PUBLIC_API_MISMATCH');
-    assertEdgeonePage(await get('/'), expectedEdgeonePage());
+    assertEdgeonePage(await get('/'), expectedEdgeonePage(), { preview: true });
     const manifest = await get('/deployment-assets.json');
     check(manifest.status === 200 && isDeepStrictEqual(JSON.parse(manifest.bytes), read('assets.json')), 'PREVIEW_MANIFEST_MISMATCH');
     console.log(JSON.stringify({ phase: 'edgeone-preview', deploymentId: deployment.id, runtimeVerified: true }));
