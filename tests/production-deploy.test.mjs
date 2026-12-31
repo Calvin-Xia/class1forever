@@ -230,6 +230,30 @@ test('EO deploy accepts a successful production deployment through the injected 
     });
 });
 
+test('EO preview uses only the signed origin of the matching Preview deployment', async () => {
+    const host = 'classmap-cn-dp123.preview.example';
+    const url = `https://${host}?eo_token=fixture&eo_time=123`;
+    const record = { DeploymentId: 'dp123', Status: 'Success', Env: 'Preview', PreviewUrl: `https://${host}` };
+    const verify = (address, overrides = {}, projectId = config.edgeoneProjectId) =>
+        deployEdgeone(path.join(os.tmpdir(), 'classmap-package/.edgeone'), 'edgeone-preview', 'preview', {
+            verifyProject: async () => ({ ProjectId: config.edgeoneProjectId }),
+            run: () => JSON.stringify({ projectId, deploymentId: record.DeploymentId, url: address }),
+            describe: async () => ({ Deployments: [{ ...record, ...overrides }] })
+        });
+    await withEdgeoneCliEntry(async () => {
+        assert.deepEqual(await verify(url), { id: record.DeploymentId, url });
+        assert.deepEqual(await verify(url, { PreviewUrl: host }), { id: record.DeploymentId, url });
+        for (const address of [`http://${host}`, `https://${host}.other.example`, `https://${host}:8443`,
+            `https://user@${host}`, `https://${config.host}`, 'invalid']) {
+            await assert.rejects(verify(address), /EDGEONE_PREVIEW_HOST_MISMATCH/);
+        }
+        await assert.rejects(verify(url, { PreviewUrl: undefined }), /EDGEONE_PREVIEW_URL_MISSING/);
+        await assert.rejects(verify(url, { DeploymentId: 'dp456' }), /EDGEONE_DEPLOYMENT_NOT_SUCCESS/);
+        await assert.rejects(verify(url, { Env: 'Production' }), /EDGEONE_DEPLOYMENT_NOT_SUCCESS/);
+        await assert.rejects(verify(url, {}, 'other-project'), /EDGEONE_PREVIEW_PROJECT_MISMATCH/);
+    });
+});
+
 test('EO control-plane transport and body failures get their own codes instead of an opaque failure', async () => {
     const originalFetch = globalThis.fetch;
     const originalToken = process.env.EDGEONE_API_TOKEN;

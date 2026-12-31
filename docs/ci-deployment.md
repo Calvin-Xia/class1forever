@@ -11,7 +11,7 @@
 3. 重跑两端产物泄漏扫描，再用固定 Makers CLI 1.6.41 打包；执行 CLI 最终合并入口，验证四条 API、演示登录及静态回源。生成新的公开资源清单，只有公开 JS/CSS 文件名和 SHA-256；不包含学生数据、私有版本 manifest 或凭据。
    - CLI 安装可复现：`config/edgeone-cli/package.json` + `package-lock.json` 已入库（edgeone 1.6.41 及全部传递依赖的 resolved/integrity 都在锁里）；安装步骤把这对文件复制到 gitignore 的生成目录 `.edgeone-build/cli`，再 `npm ci --prefix "$install_dir" --ignore-scripts` 严格按它安装（`--ignore-scripts` 已实测不破坏该版本 CLI）。该步骤只访问 npm registry，不接触部署 Token。
    - `tests/edgeone-package.test.mjs` 需要上面 `--package-cli` 的打包产物，因此**只在部署流程执行**（打包后紧跟 `node --test`，即本步骤），不在 `ci.yml` 里跑；CI 侧的同契约覆盖是 `npm run check:edgeone` 里的未打包 fixture（`tests/edgeone-adapter.test.mjs`）。
-4. **EO 真实预览验收**：在同一正式项目创建 Preview 部署，使用临时预览 URL 检查首页、正式公开聚合与资源清单。失败时不更新生产。签名 URL 不输出或上传到 artifact。
+4. **EO 真实预览验收**：在同一正式项目创建 Preview 部署。核对 CLI 返回的项目 ID，预览地址必须与控制面同一部署 ID 的成功 Preview 记录中 `PreviewUrl` 的 HTTPS 来源完全相符。缺失该字段时禁止回退到生产域名。使用临时预览 URL 检查首页、正式公开聚合与资源清单。失败时不更新生产。签名 URL 不输出或上传到 artifact。
 5. **EO 兼容部署**：发布旧 EO 公开 HTML、本次 API 和全部新旧公开脚本；读回脚本字节，并检查首页与公开 API。目录必须是 `edgeone-compatibility/.edgeone`：CLI 依赖字面 `.edgeone` 目录名识别已编译产物，改名会把合并入口误当成根路径函数。此时 CF 的旧页面和 EO 的旧页面都能继续运行。
 6. **CF 正式部署**：从构建产物派生候选，显式保留两条本站路由、既有 SESSION namespace、workers.dev/preview 标志及当前 `DATA_RELEASE_ID`，用 `--keep-vars` 发布。`--keep-vars` 会保留线上既有的两项应用 Secrets —— 本流程只**不覆盖**它们，没有任何读回接口能验证其取值，所以结果字段只声称路由与 KV 绑定未变（`bindingsAndRoutesUnchanged`），不声称 secrets 未变。读回每个脚本字节。
 7. **EO 最终正式部署**：更新为本次新 HTML；再次核对公开 API、版本、资源清单和脚本字节。发布前先确认 EO 当前 Production 部署仍是本次兼容阶段刚发布的那个（`EDGEONE_PRODUCTION_DEPLOYMENT_CHANGED`）—— 兼容阶段本身就是一次 Production 发布，所以「与 prepare 基线相同」只适用于 deploy 开头（`EDGEONE_PRODUCTION_CHANGED_SINCE_PREPARE`），不适用于这里。CF 路由集合、KV、入口标志与激活版本必须保持不变。

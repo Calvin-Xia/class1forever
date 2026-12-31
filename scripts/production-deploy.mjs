@@ -321,11 +321,20 @@ export async function deployEdgeone(directory, label, environment = 'production'
        让「响应形状不对」变成可分类、可重试的 EDGEONE_DEPLOYMENTS_MISSING。 */
     const deployments = Array.isArray(live?.Deployments) ? live.Deployments : null;
     check(deployments, 'EDGEONE_DEPLOYMENTS_MISSING');
-    check(deployments.some(x => x.DeploymentId === id && x.Status === 'Success' && x.Env === (environment === 'preview' ? 'Preview' : 'Production')), 'EDGEONE_DEPLOYMENT_NOT_SUCCESS');
+    const deployment = deployments.find(x => x.DeploymentId === id);
+    check(deployment?.Status === 'Success' && deployment.Env === (environment === 'preview' ? 'Preview' : 'Production'), 'EDGEONE_DEPLOYMENT_NOT_SUCCESS');
     console.log(JSON.stringify({ phase: label, deploymentId: id, projectId: config.edgeoneProjectId }));
     if (environment === 'preview') {
         const result = output.split(/\r?\n/).filter(line => line.startsWith('{')).map(line => { try { return JSON.parse(line); } catch { return {}; } }).find(x => x.deploymentId === id);
-        check(result?.url, 'EDGEONE_PREVIEW_URL_MISSING');
+        check(result?.url && deployment.PreviewUrl, 'EDGEONE_PREVIEW_URL_MISSING');
+        check(result.projectId === config.edgeoneProjectId, 'EDGEONE_PREVIEW_PROJECT_MISMATCH');
+        // Makers 的预览域名会变化。只信任本项目这条成功 Preview 记录指定的主机，
+        // 不接受 CLI 在 PreviewUrl 缺失时回退到生产域名，也不记录带签名的 URL。
+        const host = deployment.PreviewUrl.replace(/^https:\/\//, '').replace(/\/$/, '');
+        const base = URL.parse(result.url);
+        check(/^[a-z0-9.-]+\.[a-z]+$/.test(host) && host !== config.host &&
+            base?.origin === `https://${host}` && !base.username && !base.password &&
+            base.pathname === '/' && !base.hash, 'EDGEONE_PREVIEW_HOST_MISMATCH');
         return { id, url: result.url };
     }
     return id;
@@ -344,7 +353,6 @@ function expectedEdgeonePage() {
 async function verifyPreview() {
     const deployment = await deployEdgeone(path.join(ROOT, 'dist-edgeone/.edgeone'), 'edgeone-preview', 'preview');
     const base = new URL(deployment.url);
-    check(base.protocol === 'https:' && base.hostname === `classmap-cn-${deployment.id}.edgeone.cool`, 'EDGEONE_PREVIEW_HOST_MISMATCH');
     const get = pathname => new Promise((resolve, reject) => {
         const url = new URL(base); url.pathname = pathname;
         const req = https.get(url, { headers: probeHeaders, agent: false, rejectUnauthorized: true }, response => {
