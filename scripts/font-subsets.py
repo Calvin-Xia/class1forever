@@ -1,4 +1,4 @@
-"""Deterministic, complete Unicode font shards; no page text or private data input.
+"""Deterministic, complete Unicode font shards; no private data input.
 
 python scripts/font-subsets.py generate   # pinned optional requirements-fonts.txt
 python scripts/font-subsets.py verify     # cmap, UVS, metrics, outlines, variations
@@ -88,10 +88,27 @@ def sources():
     return source_manifest
 
 
-def generate():
+# Cached CSS still needs the old immutable files. Assign their UI characters
+# to a separate shard in new CSS, without changing the original binaries.
+UI = """金鹰班蹭饭地图同学分布志信息上先摊开各省市的落点与人数。姓名和学校不写在公开面——要口令才翻得
+幅中华人民共和国投影等距按比例量径区一览渝备号网安正在展开…加载中当前查看全国共覆盖个级域、座位，输入后可
+现在以；用左角「返回」到视野想继续进入内请下方按钮已确认点击“”即详情退出排序操作每行都有两个轻该相直接板：
+下面列出来了只键盘暂时还没登记总这里占仅显示概况无记录模式启失败重试正在退出未能确认请刷新页面数据更新
+·（）！？％保存分享图选择地区学校姓名城市名单访问密码中国"""
+
+
+def priority_points():
+    text = (ROOT / 'js/china.js').read_text(encoding='utf-8')
+    geo = json.loads(text[text.index('{'):text.rindex(')')])
+    labels = ''.join(feature['properties']['name'] for feature in geo['features'])
+    return set(range(32, 127)) | set(map(ord, UI + labels))
+
+
+def generate(reuse=False):
     assert fontTools.__version__ == VERSIONS['fontTools'], 'Use requirements-fonts.txt'
     assert brotli.__version__ == VERSIONS['brotli'], 'Use requirements-fonts.txt'
     source_manifest = sources()
+    previous = json.loads(MANIFEST.read_text(encoding="utf-8")) if reuse else None
     families = []
     subset_dir = OUTPUT / 'subsets'
     subset_dir.mkdir(exist_ok=True)
@@ -112,6 +129,9 @@ def generate():
         remaining = [point for point in points if point >= 0x3000]
         chunks = [[p for p in points if p < 0x3000]]
         chunks.extend(remaining[index:index + 256] for index in range(0, len(remaining), 256))
+        priority = set(points) & priority_points() if family_name != 'DM Serif Display' else set()
+        if priority:
+            chunks.append(sorted(priority))
         if family_name == 'DM Serif Display':
             chunks = [points]  # 32 kB, no benefit in recompressing it.
         family = {'family': family_name, 'sourceFile': meta['file'], 'sourceSha256': meta['sha256'],
@@ -124,6 +144,14 @@ def generate():
             if family_name == 'DM Serif Display':
                 data = source_data
                 relative = meta['file']
+            elif previous and index < len(chunks) - 1:
+                prior = previous['families'][len(families)]
+                assert prior['sourceSha256'] == meta['sha256']
+                old = prior['shards'][index]
+                assert old.get('binaryRange', old['unicodeRange']) == ranges(chunk)
+                relative = old['file']
+                data = (OUTPUT / relative).read_bytes()
+                assert sha(data) == old['sha256']
             else:
                 font = TTFont(io.BytesIO(source_data), recalcTimestamp=False)
                 options = subset.Options()
@@ -140,15 +168,19 @@ def generate():
                 font.save(buffer, reorderTables=False)
                 data = buffer.getvalue()
                 relative = f'subsets/{slug}-{index:03d}.{sha(data)[:12]}.woff2'
-            (OUTPUT / relative).write_bytes(data)
+            if not reuse or index == len(chunks) - 1:
+                (OUTPUT / relative).write_bytes(data)
+            active = set(chunk) - priority if index < len(chunks) - 1 else set(chunk)
+            assert active
             family['shards'].append({'file': relative, 'sha256': sha(data), 'bytes': len(data),
-                                     'unicodeCharacters': len(chunk), 'unicodeRange': ranges(chunk)})
+                                     'unicodeCharacters': len(active), 'unicodeRange': ranges(active),
+                                     **({'binaryRange': ranges(chunk)} if len(active) != len(chunk) else {})})
             if index % 20 == 0:
                 print(f'{family_name}: {index + 1}/{len(chunks)}', flush=True)
         families.append(family)
     result = {'schemaVersion': 2, 'repository': source_manifest['repository'],
               'commit': source_manifest['commit'], 'tools': VERSIONS,
-              'partition': 'Unicode ascending; < U+3000 core; remaining groups of 256 code points',
+              'partition': 'Unicode ascending; < U+3000 core; remaining groups of 256 code points; Noto UI and national labels served separately',
               'families': families}
     MANIFEST.write_text(json.dumps(result, ensure_ascii=False, indent=4) + '\n', encoding='utf-8')
     CSS.write_text(css_text(families), encoding='utf-8')
@@ -190,6 +222,7 @@ def verify():
     for family in manifest['families']:
         original = TTFont(INPUT / family['sourceFile'], recalcTimestamp=False)
         original_cmap = original.getBestCmap()
+        priority = priority_points() & set(original_cmap) if family['axes'] else set()
         union = set()
         union_uvs = {}
         for index, shard in enumerate(family['shards']):
@@ -198,7 +231,12 @@ def verify():
             font = TTFont(io.BytesIO(data), recalcTimestamp=False)
             cmap = font.getBestCmap()
             expected = parse_ranges(shard['unicodeRange'])
-            assert set(cmap) == expected, 'Shard cmap does not match CSS Unicode range'
+            binary = parse_ranges(shard.get('binaryRange', shard['unicodeRange']))
+            assert set(cmap) == binary, 'Shard cmap mismatch'
+            if priority and index == len(family['shards']) - 1:
+                assert expected == binary == priority
+            else:
+                assert expected == binary - priority, 'CSS range differs from partition'
             assert not union.intersection(expected), 'Overlapping shard ranges'
             union.update(expected)
             assert axes(font) == axes(original) == family['axes'], 'Variable weight axis changed'
@@ -220,8 +258,9 @@ def verify():
                     assert left == right, f'Weight variation deltas changed at U+{point:X}'
             # UVS glyph names can be renumbered; compare sequence semantics and outlines.
             for key, glyph in uvs(font).items():
-                assert key not in union_uvs, 'Overlapping variation sequence'
-                union_uvs[key] = glyph
+                if key[1] in expected:
+                    assert key not in union_uvs, 'Overlapping variation sequence'
+                    union_uvs[key] = glyph
                 source_glyph = uvs(original)[key]
                 assert (glyph is None) == (source_glyph is None), 'Default UVS changed'
                 if glyph:
@@ -260,6 +299,6 @@ def reproduce():
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['generate', 'verify', 'reproduce'])
+    parser.add_argument('command', choices=['generate', 'verify', 'reproduce', 'refresh-ui'])
     args = parser.parse_args()
-    {'generate': generate, 'verify': verify, 'reproduce': reproduce}[args.command]()
+    {'generate': generate, 'refresh-ui': lambda: generate(True), 'verify': verify, 'reproduce': reproduce}[args.command]()

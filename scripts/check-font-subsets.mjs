@@ -93,6 +93,16 @@ export function checkFontSubsets(assetsRoot = path.join(root, 'public')) {
         assert.deepEqual([...union].sort((a, b) => a - b), [...points(source.unicodeRange)].sort((a, b) => a - b),
             'Published Unicode ranges differ from the complete upstream cmap');
         if (family.family.startsWith('Noto ')) {
+            const priority = points(family.shards.at(-1).unicodeRange);
+            for (const shard of family.shards) {
+                if (!shard.binaryRange) continue;
+                const binary = points(shard.binaryRange);
+                const active = points(shard.unicodeRange);
+                for (const point of active) assert(binary.has(point), 'CSS selects an absent character');
+                for (const point of binary) {
+                    assert(union.has(point) && active.has(point) !== priority.has(point), 'Invalid UI shard partition');
+                }
+            }
             for (const character of geographic.characters) {
                 assert(union.has(character.codePointAt(0)), `Geographic character missing: ${character}`);
             }

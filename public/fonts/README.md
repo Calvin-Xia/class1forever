@@ -18,7 +18,7 @@
 
 `font-sources/` 保留上轮生成的完整 WOFF2 原字节和固定来源/hash 清单，供离线复现，不随静态站点发布。完整输入共 18,846,516 字节。Noto 两族按 Unicode 排序确定性分片：U+3000 之前的字符组成 core，其余每 256 个字符一片。
 
-不是按 DOM 文本、地名或学生名单裁字；所有分片 cmap 的并集严格等于原始 cmap，并保留变体序列与可变字重。Noto Sans SC 保留 `wght 100–900`，Noto Serif SC 保留 `wght 200–900`，DM Serif Display 保留原始 Regular 400。
+每套 Noto 另有一个界面与全国地名优先片。保留基础分片的原始字节与哈希 URL，CSS 从基础片的有效范围扣除优先片字符。清单中的 `binaryRange` 记录与 CSS 选用范围不同的实际 cmap。所有有效范围互斥且并集覆盖原始 cmap，保留变体序列与可变字重，不读取学生名单。Noto Sans SC 保留 `wght 100–900`，Noto Serif SC 保留 `wght 200–900`，DM Serif Display 保留原始 Regular 400。
 
 `manifest.json` 记录每片字符范围、SHA-256、字节数和原字体轴。`src/styles/fonts.css` 使用 `unicode-range`，让浏览器仅加载实际文本涉及的片；每个 WOFF2 文件名带其内容 SHA-256 前 12 位。`subsets/` 内只放带哈希的字体，可配置一年 immutable 缓存；清单与本说明不使用该缓存策略。
 
