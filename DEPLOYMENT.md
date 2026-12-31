@@ -166,7 +166,7 @@ npm run data:upload -- --dry-run
 npm run data:upload -- --release-id <id>
 ```
 
-上传到预览环境：
+上传到预览环境时，项目脚本将 `--env preview` 解析为显式 `--namespace-id`，并拒绝生产 ID、重复指定环境和非默认绑定。不要把它替换成 Wrangler 原生的 `--env preview`。命名空间变更后需同步核对 `scripts/preview-runtime.mjs` 中的生产和预览 ID。PR 演示只用 `npm run seed:preview`。
 
 ```bash
 npm run data:upload:preview -- --release-id <id>

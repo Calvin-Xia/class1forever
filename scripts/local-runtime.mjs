@@ -223,14 +223,13 @@ export function writeLocalConfig() {
  * 异步跑一次 wrangler 子命令（不用 spawnSync：在并发负载下同步 spawn 会撞上
  * Windows libuv 的 UV_HANDLE_CLOSING 断言，把整个进程带走）。
  */
-function runWrangler(args, options = {}) {
-    const timeoutMs = options.timeoutMs || WRANGLER_TIMEOUT_MS;
+export function runWrangler(args, { env, timeoutMs }) {
     return new Promise((resolve) => {
         let settled = false;
         let output = '';
         const child = spawn(process.execPath, [WRANGLER_BIN, ...args], {
             cwd: REPO_ROOT,
-            env: localToolEnvironment(),
+            env,
             stdio: ['ignore', 'pipe', 'pipe']
         });
 
@@ -275,7 +274,7 @@ export async function putLocalKvKey(key, value, options = {}) {
 
     let last = null;
     for (let attempt = 1; attempt <= WRANGLER_RETRIES; attempt += 1) {
-        last = await runWrangler(args);
+        last = await runWrangler(args, { env: localToolEnvironment(), timeoutMs: WRANGLER_TIMEOUT_MS });
         if (last.ok) {
             return valuePath;
         }

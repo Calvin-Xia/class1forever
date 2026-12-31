@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 
+import { resolvePreviewKvId } from './preview-runtime.mjs';
 import { buildPublicDataset, DATA_KEYS, normalizeStudents } from '../shared/data-model.mjs';
 
 /** 版本键里的 release id 形状：与 src/lib/data.ts 的 datasetKey 校验完全一致。 */
@@ -34,11 +35,13 @@ function parseArgs(argv) {
         const token = argv[index];
         if (token === '--dry-run') {
             options.dryRun = true;
+        } else if ((token === '--env' || token.startsWith('--env=')) && options.env !== null) {
+            throw new UploadError('DUPLICATE_ENV');
         } else if (token === '--env' && argv[index + 1]) {
             options.env = argv[index + 1];
             index += 1;
         } else if (token.startsWith('--env=')) {
-            options.env = token.split('=')[1];
+            options.env = token.slice('--env='.length);
         } else if (token === '--release-id') {
             if (!argv[index + 1] || argv[index + 1].startsWith('--')) {
                 throw new UploadError('MISSING_ARGUMENT');
@@ -62,6 +65,14 @@ function parseArgs(argv) {
         }
     }
 
+    if (options.env !== null && options.env !== 'preview' && options.env !== 'production') {
+        throw new UploadError('INVALID_ENV');
+    }
+    if (options.env === 'preview') {
+        if (options.binding !== 'CLASS_MAP_DATA') throw new UploadError('INVALID_PREVIEW_BINDING');
+        try { options.namespace = resolvePreviewKvId(); }
+        catch { throw new UploadError('INVALID_PREVIEW_NAMESPACE'); }
+    }
     return options;
 }
 
@@ -207,13 +218,10 @@ function runBulkUpload(options, bulkPayload) {
             'bulk',
             'put',
             tempPath,
-            `--binding=${options.binding}`,
+            // The redirected build config has no preview environment. Never resolve its binding.
+            options.namespace ? '--namespace-id=' + options.namespace : `--binding=${options.binding}`,
             '--remote'
         ];
-
-        if (options.env) {
-            args.push('--env', options.env);
-        }
 
         console.log(`Uploading to Cloudflare KV via: ${[invocation.command, ...args].join(' ')}`);
 

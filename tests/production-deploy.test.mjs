@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { coordinatedDeploy, deployEdgeone, deploymentCandidate, eoApi, validateManifest, validatePreviousPage, responseDiagnostic, stageCompatibility, deploy, cloudflareState, edgeoneProject, edgeoneProductionDeployment, assertEdgeoneProductionUnchanged, assertMainNotSuperseded, assertProductionEnvironment, assertUnchangedSincePrepare, verifyAssets, classifyFailure } from '../scripts/production-deploy.mjs';
+import { assertEdgeonePage, coordinatedDeploy, deployEdgeone, deploymentCandidate, eoApi, validateManifest, validatePreviousPage, responseDiagnostic, stageCompatibility, deploy, cloudflareState, edgeoneProject, edgeoneProductionDeployment, assertEdgeoneProductionUnchanged, assertMainNotSuperseded, assertProductionEnvironment, assertUnchangedSincePrepare, verifyAssets, classifyFailure } from '../scripts/production-deploy.mjs';
 
 const config = JSON.parse(fs.readFileSync(new URL('../config/production.json', import.meta.url), 'utf8'));
 const state = () => ({ release: 'prod_20261015_01', sessionNamespace: config.sessionNamespace, dataNamespace: config.dataNamespace, workersDev: true, previews: true, routes: [...config.routes.map(pattern => ({ pattern, script: config.worker })), { pattern: 'other.example/*', script: 'other-worker' }] });
@@ -385,4 +385,12 @@ test('the top-level classifier keeps the error code and only surfaces structured
 
     assert.equal(classifyFailure(new Error('MAIN_SUPERSEDED_BEFORE_DEPLOY')).code, 'MAIN_SUPERSEDED_BEFORE_DEPLOY');
     assert.equal(classifyFailure(new Error('MAIN_SUPERSEDED_BEFORE_DEPLOY')).detail, '');
+});
+
+test('EdgeOne final HTML must be the current build, even when compatibility returns 200', () => {
+    const expected = Buffer.from('<html>new</html>');
+    assertEdgeonePage({ status: 200, bytes: expected }, expected);
+    assert.throws(() => assertEdgeonePage({ status: 200, bytes: Buffer.from('<html>old</html>') }, expected),
+        /EDGEONE_PAGE_BUILD_MISMATCH/);
+    assert.throws(() => assertEdgeonePage({ status: 404, bytes: expected }, expected), /EDGEONE_PAGE_UNAVAILABLE/);
 });

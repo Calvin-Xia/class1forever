@@ -331,6 +331,16 @@ export async function deployEdgeone(directory, label, environment = 'production'
     return id;
 }
 
+// 兼容包与最终包共用 JS、CSS 和 API，只有首页本身能证明切换完成。
+export function assertEdgeonePage(response, expected) {
+    check(response.status === 200, 'EDGEONE_PAGE_UNAVAILABLE');
+    check(digest(response.bytes) === digest(expected), 'EDGEONE_PAGE_BUILD_MISMATCH');
+}
+
+function expectedEdgeonePage() {
+    return fs.readFileSync(path.join(ROOT, 'dist-edgeone/.edgeone/assets/index.html'));
+}
+
 async function verifyPreview() {
     const deployment = await deployEdgeone(path.join(ROOT, 'dist-edgeone/.edgeone'), 'edgeone-preview', 'preview');
     const base = new URL(deployment.url);
@@ -346,7 +356,7 @@ async function verifyPreview() {
     const before = read('before.json');
     const response = await get('/api/map/public');
     check(response.status === 200 && response.headers['cache-control'] === 'no-store' && response.headers['x-data-release'] === before.public.release && isDeepStrictEqual(JSON.parse(response.bytes), before.public.data), 'PREVIEW_PUBLIC_API_MISMATCH');
-    check((await get('/')).status === 200, 'PREVIEW_PAGE_UNAVAILABLE');
+    assertEdgeonePage(await get('/'), expectedEdgeonePage());
     const manifest = await get('/deployment-assets.json');
     check(manifest.status === 200 && isDeepStrictEqual(JSON.parse(manifest.bytes), read('assets.json')), 'PREVIEW_MANIFEST_MISMATCH');
     console.log(JSON.stringify({ phase: 'edgeone-preview', deploymentId: deployment.id, runtimeVerified: true }));
@@ -515,7 +525,9 @@ export async function deploy(dependencies = {}) {
                 check(isDeepStrictEqual(await publicData(platform), before.public), 'FINAL_PUBLIC_DATA_CHANGED');
                 const manifest = await request(platform, '/deployment-assets.json');
                 check(manifest.status === 200 && isDeepStrictEqual(JSON.parse(manifest.bytes), read('assets.json')), 'FINAL_ASSET_MANIFEST_MISMATCH');
-                check((await request(platform, '/')).status === 200, 'FINAL_PAGE_UNAVAILABLE');
+                const page = await request(platform, '/');
+                check(page.status === 200, 'FINAL_PAGE_UNAVAILABLE');
+                if (platform === 'edgeone') assertEdgeonePage(page, expectedEdgeonePage());
             }
             await verifyAssets('edgeone'); record('final-runtime-verified', { stats: before.public.data.stats, preservedRoutes: state.routes.length, bindingsAndRoutesUnchanged });
         }

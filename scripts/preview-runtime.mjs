@@ -31,13 +31,12 @@
  * 注意：`scripts/local-tool-env.cjs` 的 `localToolEnvironment()` 是**白名单**，会把凭据变量丢掉，
  * 所以这里不能用它，另建一份 `previewToolEnvironment()`（只透传路径类变量 + 两个 CF 凭据）。
  */
-import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { buildPublicDataset, DATA_KEYS, normalizeStudents } from '../shared/data-model.mjs';
-import { DEMO_HINT, DEMO_PASSPHRASE, DEMO_SESSION_SECRET, FIXTURE_STUDENTS, REPO_ROOT } from './local-runtime.mjs';
+import { runWrangler as invokeWrangler, DEMO_HINT, DEMO_PASSPHRASE, DEMO_SESSION_SECRET, FIXTURE_STUDENTS, REPO_ROOT } from './local-runtime.mjs';
 
 /** 预览 worker 名：与生产 `class1forever` 完全分开，预览流量永远不会打到生产 worker 上。 */
 export const PREVIEW_WORKER_NAME = 'class1forever-preview';
@@ -52,7 +51,6 @@ const PREVIEW_SECRETS_PATH = path.join(PREVIEW_DIR, 'secrets.json');
 const PREVIEW_FIXTURE_DIR = path.join(PREVIEW_DIR, 'fixtures');
 const PROBE_TMP_DIR = path.join(REPO_ROOT, '.wrangler', 'probe-tmp');
 const WRANGLER_LOG_DIR = path.join(REPO_ROOT, '.wrangler', 'logs');
-const WRANGLER_BIN = path.join(REPO_ROOT, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 
 const WRANGLER_TIMEOUT_MS = 300000;
 /** 生成配置里必须删掉的「重定向元数据」与本地/预览专用块（与 local-runtime 同款，另加 `env`）。 */
@@ -129,7 +127,7 @@ export function previewToolEnvironment(extra = {}) {
 
 /** 本次要用的预览 KV id：`PREVIEW_KV_ID` 可覆盖，但绝不允许等于生产 id。 */
 export function resolvePreviewKvId() {
-    const kvId = String(process.env.PREVIEW_KV_ID || PREVIEW_KV_ID).trim();
+    const kvId = String(process.env.PREVIEW_KV_ID || PREVIEW_KV_ID).trim().toLowerCase();
 
     if (!/^[0-9a-f]{32}$/i.test(kvId)) {
         throw new Error(`预览 KV id 形状不对（应为 32 位十六进制）：${kvId}`);
@@ -163,7 +161,7 @@ function requireBuild() {
 export function assertPreviewConfig(config, kvId) {
     const serialized = JSON.stringify(config);
 
-    if (serialized.includes(PRODUCTION_KV_ID)) {
+    if (serialized.toLowerCase().includes(PRODUCTION_KV_ID)) {
         throw new Error(
             `拒绝写预览配置：里面出现了生产 KV id ${PRODUCTION_KV_ID}。` +
                 '预览链路不得引用生产命名空间（这正是不能用 `--env preview` 的原因）。'
@@ -247,56 +245,9 @@ function removePreviewSecretsFile() {
     rmSync(PREVIEW_SECRETS_PATH, { force: true });
 }
 
-function killTree(child) {
-    if (!child || child.killed || child.exitCode !== null) {
-        return;
-    }
-    if (process.platform === 'win32') {
-        try {
-            spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', detached: true }).unref();
-        } catch (_error) {
-            child.kill('SIGKILL');
-        }
-    } else {
-        child.kill('SIGTERM');
-    }
-}
-
-/** 跑一次 wrangler 子命令，收集 stdout+stderr（不抛错，由调用方判定）。 */
-function runWrangler(args, options = {}) {
-    const timeoutMs = options.timeoutMs || WRANGLER_TIMEOUT_MS;
-    return new Promise((resolve) => {
-        let settled = false;
-        let output = '';
-        const child = spawn(process.execPath, [WRANGLER_BIN, ...args], {
-            cwd: REPO_ROOT,
-            env: previewToolEnvironment(),
-            stdio: ['ignore', 'pipe', 'pipe']
-        });
-
-        const finish = (result) => {
-            if (settled) {
-                return;
-            }
-            settled = true;
-            clearTimeout(timer);
-            resolve({ ...result, output });
-        };
-
-        const timer = setTimeout(() => {
-            killTree(child);
-            finish({ ok: false, timedOut: true });
-        }, timeoutMs);
-
-        child.stdout.on('data', (chunk) => {
-            output += chunk.toString();
-        });
-        child.stderr.on('data', (chunk) => {
-            output += chunk.toString();
-        });
-        child.on('error', (error) => finish({ ok: false, error: String((error && error.message) || error) }));
-        child.on('close', (code) => finish({ ok: code === 0, code }));
-    });
+// 共享子进程生命周期，环境白名单与超时仍按预览通路显式传入。
+function runWrangler(args) {
+    return invokeWrangler(args, { env: previewToolEnvironment(), timeoutMs: WRANGLER_TIMEOUT_MS });
 }
 
 /** 去掉 ANSI 颜色序列，方便解析 URL。 */

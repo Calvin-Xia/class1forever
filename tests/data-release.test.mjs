@@ -1,3 +1,4 @@
+import { PREVIEW_KV_ID, PRODUCTION_KV_ID } from '../scripts/preview-runtime.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -313,5 +314,28 @@ test('CLI has no publish command and rejects ambiguous or invalid private input 
         assert.equal(result.stdout, '');
         assert.equal(result.stderr.includes('private_marker'), false);
         assert.equal(result.stderr.includes(os.tmpdir()), false);
+    }
+});
+
+test('preview bulk upload only targets an explicit isolated namespace (offline CLI stub)', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'classmap-test-preview-'));
+    const stub = path.join(dir, 'capture.mjs');
+    try {
+        writeFileSync(stub, "console.log('STUB_ARGS=' + JSON.stringify(process.argv.slice(2)))");
+        const run = (args, id = PREVIEW_KV_ID) => spawnSync(process.execPath,
+            ['scripts/upload-kv-data.mjs', '--env', 'preview', '--release-id', 'test', ...args],
+            { encoding: 'utf8', env: { ...process.env, STUDENTS_DATA: JSON.stringify(DEMO_STUDENTS),
+                WRANGLER_CLI_JS: stub, PREVIEW_KV_ID: id } });
+        const ok = run([]);
+        assert.equal(ok.status, 0, ok.stderr);
+        const args = JSON.parse(ok.stdout.split('STUB_ARGS=')[1]);
+        assert.deepEqual(args.slice(0, 3), ['kv', 'bulk', 'put']);
+        assert.deepEqual(args.slice(4), ['--namespace-id=' + PREVIEW_KV_ID, '--remote']);
+        for (const failure of [run([], PRODUCTION_KV_ID.toUpperCase()), run(['--env=production']), run(['--binding=OTHER'])]) {
+            assert.equal(failure.status, 1);
+            assert.doesNotMatch(failure.stdout, /STUB_ARGS=/);
+        }
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
     }
 });
