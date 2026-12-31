@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEdgeonePage, coordinatedDeploy, deployEdgeone, deploymentCandidate, eoApi, validateManifest, validatePreviousPage, responseDiagnostic, stageCompatibility, deploy, cloudflareState, edgeoneProject, edgeoneProductionDeployment, assertEdgeoneProductionUnchanged, assertMainNotSuperseded, assertProductionEnvironment, assertUnchangedSincePrepare, verifyAssets, classifyFailure } from '../scripts/production-deploy.mjs';
+import { assertEdgeonePage, coordinatedDeploy, deployEdgeone, deploymentCandidate, eoApi, previewGet, validateManifest, validatePreviousPage, responseDiagnostic, stageCompatibility, deploy, cloudflareState, edgeoneProject, edgeoneProductionDeployment, assertEdgeoneProductionUnchanged, assertMainNotSuperseded, assertProductionEnvironment, assertUnchangedSincePrepare, verifyAssets, classifyFailure } from '../scripts/production-deploy.mjs';
 
 const config = JSON.parse(fs.readFileSync(new URL('../config/production.json', import.meta.url), 'utf8'));
 const state = () => ({ release: 'prod_20261015_01', sessionNamespace: config.sessionNamespace, dataNamespace: config.dataNamespace, workersDev: true, previews: true, routes: [...config.routes.map(pattern => ({ pattern, script: config.worker })), { pattern: 'other.example/*', script: 'other-worker' }] });
@@ -231,7 +231,7 @@ test('EO deploy accepts a successful production deployment through the injected 
 });
 
 test('EO preview uses only the signed origin of the matching Preview deployment', async () => {
-    const host = 'classmap-cn-dp123.preview.example';
+    const host = 'classmap-cn-dp123.edgeone.run';
     const url = `https://${host}?eo_token=fixture&eo_time=123`;
     const record = { DeploymentId: 'dp123', Status: 'Success', Env: 'Preview', PreviewUrl: `https://${host}` };
     const verify = (address, overrides = {}, projectId = config.edgeoneProjectId) =>
@@ -243,6 +243,11 @@ test('EO preview uses only the signed origin of the matching Preview deployment'
     await withEdgeoneCliEntry(async () => {
         assert.deepEqual(await verify(url), { id: record.DeploymentId, url });
         assert.deepEqual(await verify(url, { PreviewUrl: host }), { id: record.DeploymentId, url });
+        const old = 'https://classmap-cn-dp123.edgeone.cool';
+        assert.equal((await verify(old, { PreviewUrl: old })).url, old);
+        for (const wrong of ['https://classmap-cn-dp123.example', 'https://classmap-cn-dp456.edgeone.run']) {
+            await assert.rejects(verify(wrong, { PreviewUrl: wrong }), /EDGEONE_PREVIEW_HOST_MISMATCH/);
+        }
         for (const address of [`http://${host}`, `https://${host}.other.example`, `https://${host}:8443`,
             `https://user@${host}`, `https://${config.host}`, 'invalid']) {
             await assert.rejects(verify(address), /EDGEONE_PREVIEW_HOST_MISMATCH/);
@@ -252,6 +257,35 @@ test('EO preview uses only the signed origin of the matching Preview deployment'
         await assert.rejects(verify(url, { Env: 'Production' }), /EDGEONE_DEPLOYMENT_NOT_SUCCESS/);
         await assert.rejects(verify(url, {}, 'other-project'), /EDGEONE_PREVIEW_PROJECT_MISMATCH/);
     });
+});
+
+test('EO preview accepts a direct response or one same-resource cookie exchange only', async () => {
+    const base = 'https://classmap-cn-dp123.edgeone.run/?eo_token=fixture';
+    const path = '/api/map/public';
+    const redirect = location => new Response(null, { status: 302, headers: [
+        ['Location', location], ['Set-Cookie', 'a=1; Secure'], ['Set-Cookie', 'b=2; HttpOnly']
+    ] });
+    const direct = await previewGet(base, path, async () => new Response('direct'));
+    assert.equal(direct.bytes.toString(), 'direct');
+    let calls = 0;
+    const result = await previewGet(base, path, async (target, options) => {
+        assert.equal(options.redirect, 'manual');
+        assert.equal(target.pathname, path);
+        if (++calls === 1) {
+            assert.equal(options.headers.Cookie, undefined);
+            assert.equal(target.searchParams.get('eo_token'), 'fixture');
+            return redirect(path);
+        }
+        assert.equal(target.search, '');
+        assert.equal(options.headers.Cookie, 'a=1; b=2');
+        return new Response('verified');
+    });
+    assert.equal(result.bytes.toString(), 'verified');
+    for (const target of ['https://other.example' + path, '/', 'http://classmap-cn-dp123.edgeone.run' + path]) {
+        await assert.rejects(previewGet(base, path, async () => redirect(target)), /EDGEONE_PREVIEW_REDIRECT_MISMATCH/);
+    }
+    await assert.rejects(previewGet(base, path, async () => redirect(path)), /EDGEONE_PREVIEW_REDIRECT_LOOP/);
+    await assert.rejects(previewGet(base, path, async () => Response.redirect(new URL(path, base), 302)), /EDGEONE_PREVIEW_COOKIE_MISSING/);
 });
 
 test('EO control-plane transport and body failures get their own codes instead of an opaque failure', async () => {

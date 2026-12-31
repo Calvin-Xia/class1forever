@@ -332,7 +332,8 @@ export async function deployEdgeone(directory, label, environment = 'production'
         // 不接受 CLI 在 PreviewUrl 缺失时回退到生产域名，也不记录带签名的 URL。
         const host = deployment.PreviewUrl.replace(/^https:\/\//, '').replace(/\/$/, '');
         const base = URL.parse(result.url);
-        check(/^[a-z0-9.-]+\.[a-z]+$/.test(host) && host !== config.host &&
+        const prefix = `${config.edgeoneProject}-${id}.`;
+        check((host === prefix + 'edgeone.cool' || host === prefix + 'edgeone.run') &&
             base?.origin === `https://${host}` && !base.username && !base.password &&
             base.pathname === '/' && !base.hash, 'EDGEONE_PREVIEW_HOST_MISMATCH');
         return { id, url: result.url };
@@ -350,17 +351,32 @@ function expectedEdgeonePage() {
     return fs.readFileSync(path.join(ROOT, 'dist-edgeone/.edgeone/assets/index.html'));
 }
 
+// 已校验的签名 URL 在部分预览域会先换取平台 Cookie。只在本次请求内使用，
+// 禁止跳到其他来源或资源，也不把签名、Location 和 Cookie 写进日志。
+export async function previewGet(base, pathname, send = fetch) {
+    const url = new URL(base);
+    url.pathname = pathname;
+    const request = (target, headers) => send(target, {
+        headers, redirect: 'manual', signal: AbortSignal.timeout(20000)
+    });
+    let response = await request(url, probeHeaders);
+    if (response.status === 302) {
+        await response.body?.cancel();
+        const location = response.headers.get('location');
+        const next = location && URL.parse(location, url);
+        check(next && next.origin === url.origin && next.protocol === 'https:' &&
+            next.pathname === pathname && !next.username && !next.password, 'EDGEONE_PREVIEW_REDIRECT_MISMATCH');
+        const cookie = response.headers.getSetCookie().map(value => value.split(';', 1)[0]).join('; ');
+        check(cookie, 'EDGEONE_PREVIEW_COOKIE_MISSING');
+        response = await request(next, { ...probeHeaders, Cookie: cookie });
+        check(response.status !== 302, 'EDGEONE_PREVIEW_REDIRECT_LOOP');
+    }
+    return { status: response.status, headers: Object.fromEntries(response.headers), bytes: Buffer.from(await response.arrayBuffer()) };
+}
+
 async function verifyPreview() {
     const deployment = await deployEdgeone(path.join(ROOT, 'dist-edgeone/.edgeone'), 'edgeone-preview', 'preview');
-    const base = new URL(deployment.url);
-    const get = pathname => new Promise((resolve, reject) => {
-        const url = new URL(base); url.pathname = pathname;
-        const req = https.get(url, { headers: probeHeaders, agent: false, rejectUnauthorized: true }, response => {
-            const buffers = []; response.on('data', b => buffers.push(b));
-            response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, bytes: Buffer.concat(buffers) }));
-        });
-        req.setTimeout(20000, () => req.destroy(new Error('PREVIEW_REQUEST_TIMEOUT'))); req.on('error', reject);
-    });
+    const get = pathname => previewGet(deployment.url, pathname);
     const before = read('before.json');
     const response = await get('/api/map/public');
     check(response.status === 200 && response.headers['cache-control'] === 'no-store' && response.headers['x-data-release'] === before.public.release && isDeepStrictEqual(JSON.parse(response.bytes), before.public.data), 'PREVIEW_PUBLIC_API_MISMATCH');
