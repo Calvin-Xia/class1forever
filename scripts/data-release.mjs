@@ -44,7 +44,7 @@ function parse(bytes) {
 function normalized(records) {
     try {
         const students = normalizeStudents(records);
-        // The shared aggregate builder uses ordinary objects. Do not let prototype keys corrupt counts.
+        // Keep v1 releases safe for legacy readers with ordinary object dictionaries.
         requireCondition(students.every(({ province, city }) =>
             typeof province === 'string' && typeof city === 'string' &&
             !Object.hasOwn(Object.prototype, province) && !Object.hasOwn(Object.prototype, city)), 'UNSAFE_REGION_KEY');

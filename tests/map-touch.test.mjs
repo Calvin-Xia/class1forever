@@ -1121,3 +1121,86 @@ describe('加载态可见性与输入设备判别（T9 / T13 / T17 回归）', (
         }
     });
 });
+
+test('按城市查找、口令详情、跨版本拒绝以及退出失败重试', async () => {
+    const { context, page, pageErrors } = await openPage({ touch: true });
+    try {
+        await page.click('#region-ledger summary');
+        await page.fill('#region-search', '杭州市');
+        assert.equal(await page.locator('#region-table-body tr').count(), 1);
+        assert.match(await page.textContent('#region-table-body'), /浙江 · 杭州\s+2/);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+        await page.click('#region-table-body [data-action="detail"]');
+        await page.click('#bs-primary-btn');
+        await page.fill('#auth-passphrase', 'demo');
+        await page.click('#auth-submit');
+        await page.waitForSelector('.roster__row', { timeout: 10000 });
+        assert.equal(await page.locator('.roster__row').count(), 2);
+
+        await page.route('**/api/map/details?*', async route => {
+            const response = await route.fetch();
+            await route.fulfill({ response, headers: { ...response.headers(), 'x-data-release': 'other' } });
+        });
+        await page.click('#bs-primary-btn');
+        await page.getByText('地图数据版本已变化，请刷新后再查看。').waitFor();
+        assert.equal(await page.locator('.roster__row').count(), 0);
+        await page.click('#bs-close');
+        await page.route('**/api/auth/logout', route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+        await page.click('#details-btn');
+        await page.getByText('退出未确认，点击重试').waitFor();
+        await page.reload();
+        await page.waitForFunction(() => window.__mapProbe?.state().publicData && window.__dialogsProbe?.read().booted);
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+        assert.equal((await readDialogs(page)).detailMode.access, false);
+        await page.click('#details-btn');
+        await page.waitForFunction(() => document.querySelector('#details-btn').textContent === '同学信息');
+        assert.equal((await context.cookies()).some(cookie => cookie.name === 'detail_session'), false);
+        assert.deepEqual(pageErrors, []);
+    } finally {
+        await context.close();
+    }
+});
+
+test('较慢的省级资源到达后不覆盖后一次选择', async () => {
+    const { context, page, pageErrors } = await openPage();
+    const { promise, resolve } = Promise.withResolvers();
+    try {
+        const pending = page.waitForRequest(/\/zhejiang\..+\.js/);
+        await page.route(/\/zhejiang\..+\.js/, async route => {
+            await promise;
+            await route.continue();
+        });
+        const choose = name => page.evaluate(label => {
+            window.__mapProbe.activate(window.__mapProbe.points().find(point => point.name === label));
+        }, name);
+        await choose('浙江');
+        await pending;
+        await choose('四川');
+        await page.waitForFunction(() => window.__mapProbe.read().activeProvince === '四川');
+        const finished = page.waitForResponse(/\/zhejiang\..+\.js/);
+        resolve();
+        await finished;
+        await page.waitForLoadState('networkidle');
+        await waitForFontsReady(page);
+        assert.equal((await readMap(page)).activeProvince, '四川');
+        assert.equal(await page.locator('#map-loading').isVisible(), false);
+        assert.deepEqual(pageErrors, []);
+    } finally {
+        resolve();
+        await context.close();
+    }
+});
+
+test('全国几何加载失败时仍可查看公开人数', async () => {
+    const page = await browser.newPage({ viewport: TOUCH_VIEWPORT });
+    try {
+        await page.route(/\/china\..+\.js/, route => route.abort());
+        await page.goto(base);
+        await page.click('#fallback-regions summary', { timeout: 10000 });
+        await page.getByText(/浙江 2 人（杭州市 2 人）/).waitFor();
+        assert.doesNotMatch(await page.textContent('#fallback-regions'), /示例/);
+        assert.doesNotMatch(await page.textContent('#cdn-error-message'), /https?:|imported module/);
+    } finally {
+        await page.close();
+    }
+});

@@ -23,7 +23,7 @@
 import type { EChartsType } from './echarts';
 import type { GeoJson } from './geo-loader';
 import type { RegionPoint } from './map-model';
-import { regionNameAtDataPoint } from './map-model';
+import { dataPointAt, regionNameAtDataPoint } from './map-model';
 
 const MAX_MOVE_PX = 14;
 /** 轻触 / 长按的分界：满 300ms 就算长按。 */
@@ -147,19 +147,8 @@ export function regionNameAt(
         return null;
     }
 
-    const rect = viewportRoot.getBoundingClientRect();
-    let dataPoint: number[] | number;
-
-    try {
-        dataPoint = chart.convertFromPixel({ seriesIndex: 0 }, [clientX - rect.left, clientY - rect.top]);
-    } catch (_error) {
-        return null;
-    }
-
-    if (!Array.isArray(dataPoint) || !isFinite(dataPoint[0]) || !isFinite(dataPoint[1])) {
-        return null;
-    }
-
+    const dataPoint = dataPointAt(chart, viewportRoot.getBoundingClientRect(), clientX, clientY);
+    if (!dataPoint) return null;
     return regionNameAtDataPoint(geoJson, dataPoint[0], dataPoint[1]);
 }
 

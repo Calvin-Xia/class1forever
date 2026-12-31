@@ -15,6 +15,8 @@
  * 硬约束：**不要**给 `.region-table thead th` 加 `position: sticky`
  * （WCAG 2.2 2.4.11：粘性表头 + 固定底部抽屉会盖住聚焦行）。
  */
+import { cityKey, provinceKey } from '../../shared/regions.mjs';
+import type { PublicMapPayload } from './types';
 import { escapeHtml } from './tooltip-card';
 import type { RegionPoint } from './map-model';
 import type { DetailModeState } from './map-bridge';
@@ -35,7 +37,7 @@ export interface RegionLedgerDeps {
     /** 当前视野的省名（全国视野为 null）。 */
     getActiveProvince(): string | null;
     /** 公开聚合的 stats（用于「共 N 位同学」）。 */
-    getStats(): { total?: number } | null;
+    getData(): PublicMapPayload | null;
     /** 详情模式状态：行内按钮的措辞要跟着它走。 */
     getDetailState(): DetailModeState;
     /** 唯一的地区激活入口（地图岛屿的 activateRegion）。 */
@@ -51,6 +53,7 @@ export interface RegionLedgerController {
 
 export function initRegionLedger(deps: RegionLedgerDeps): RegionLedgerController {
     const body = document.getElementById('region-table-body');
+    const search = document.querySelector<HTMLInputElement>('#region-search');
     const sortButton = document.getElementById('region-sort-btn');
     const note = document.getElementById('region-ledger-note');
     const nameHeader = document.getElementById('region-th-name');
@@ -61,6 +64,10 @@ export function initRegionLedger(deps: RegionLedgerDeps): RegionLedgerController
     /** data-region（地区名）→ 数据点：点击时直接取回同一个对象，不再按名字重新解析。 */
     const rowPoints = new Map<string, RegionPoint>();
     let rowCount = 0;
+    let renderedPoints: readonly RegionPoint[] | undefined;
+    let renderedState = '';
+    let renderedData: PublicMapPayload | null = null;
+    let lastProvince: string | null = null;
 
     /**
      * 当前焦点所在的行按钮（地区 + 动作）。
@@ -139,8 +146,22 @@ export function initRegionLedger(deps: RegionLedgerDeps): RegionLedgerController
             : `查看 ${point.name} 的人数与同学信息，需先输入口令`;
     }
 
-    function sortedRows(): RegionPoint[] {
-        const points = deps.getPoints().slice();
+    // 不依赖省级几何做城市搜索。没有对应多边形的登记地区也要能从表格访问。
+    function sortedRows(query: string, province: string | null, data: PublicMapPayload | null): RegionPoint[] {
+        const points = deps.getPoints().filter(point => point.name.includes(query));
+        const known = new Set(deps.getPoints().map(point => point.name));
+        for (const [name, summary] of Object.entries(data?.provinces ?? {})) {
+            if (!province && !known.has(name) && name.includes(query)) {
+                points.push({ name, province: name, city: null, value: summary.count,
+                    cityCount: Object.keys(summary.cities).length, drilldownFile: null });
+            }
+            if (province ? name !== province : !query) continue;
+            for (const [city, value] of Object.entries(summary.cities)) {
+                if (!city.includes(query) || (province && known.has(city))) continue;
+                points.push({ name: province ? city : name + ' · ' + city, province: name, city,
+                    value, cityCount: 0, drilldownFile: null });
+            }
+        }
         const direction = sortDir;
 
         points.sort((left, right) => {
@@ -166,12 +187,27 @@ export function initRegionLedger(deps: RegionLedgerDeps): RegionLedgerController
 
         const provinceName = deps.getActiveProvince();
         const points = deps.getPoints();
-        const stats = deps.getStats() || {};
+        const data = deps.getData();
+        if (search && provinceName !== lastProvince) {
+            search.value = '';
+            search.placeholder = provinceName ? '搜索当前地区' : '搜索省份或已登记城市';
+        }
+        lastProvince = provinceName;
+        const query = cityKey(provinceKey(search?.value.trim() || ''));
+        const { available, access } = deps.getDetailState();
+        const key = [provinceName, available, access, sortKey, sortDir, query].join('|');
+        if (renderedPoints === points && renderedState === key && renderedData === data) return;
+        renderedPoints = points;
+        renderedData = data;
+        renderedState = key;
 
+        const rows = sortedRows(query, provinceName, data);
         if (note) {
-            note.textContent = provinceName
-                ? `${provinceName}共 ${points.length} 个地区。地图上的地区都在下面列出来了，可以只用键盘操作。`
-                : `全国 ${points.length} 个省级区域，共 ${Number(stats.total || 0)} 位同学。地图上的地区都在下面列出来了，可以只用键盘操作。`;
+            const scope = provinceName || '全国';
+            const total = provinceName ? data?.provinces[provinceName]?.count : data?.stats.total;
+            note.textContent = query
+                ? scope + '找到 ' + rows.length + ' 个匹配地区。'
+                : scope + '共 ' + rows.length + ' 个地区，' + (total || 0) + ' 位同学。可用键盘查看详情。';
         }
 
         if (sortButton) {
@@ -194,14 +230,13 @@ export function initRegionLedger(deps: RegionLedgerDeps): RegionLedgerController
             nameHeader.setAttribute('aria-sort', nameSort);
         }
 
-        const rows = sortedRows();
         const previouslyFocused = focusedRowButton();
         rowPoints.clear();
         rowCount = rows.length;
 
         if (rows.length === 0) {
             body.innerHTML =
-                '<tr><td colspan="4" class="region-table__empty">这个视野下暂时没有可列出的地区。</td></tr>';
+                '<tr><td colspan="4" class="region-table__empty">没有匹配的地区。</td></tr>';
             return;
         }
 
@@ -266,12 +301,14 @@ export function initRegionLedger(deps: RegionLedgerDeps): RegionLedgerController
         render();
     };
 
+    search?.addEventListener('input', render);
     body?.addEventListener('click', onBodyClick);
     sortButton?.addEventListener('click', onSortClick);
 
     return {
         render,
         destroy(): void {
+            search?.removeEventListener('input', render);
             body?.removeEventListener('click', onBodyClick);
             sortButton?.removeEventListener('click', onSortClick);
             rowPoints.clear();

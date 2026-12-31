@@ -29,7 +29,7 @@
     "build:edgeone": "node scripts/build-edgeone.mjs",
     "dev:edgeone:fixture": "node scripts/edgeone-local.mjs",
     "test:api:edgeone": "node scripts/test-edgeone.mjs",
-    "check:edgeone": "npm run build:edgeone && npm run test:api:edgeone && node scripts/check-edgeone-runtime.mjs && node --test tests/edgeone-adapter.test.mjs tests/data-release.test.mjs tests/font-subsets.test.mjs",
+    "check:edgeone": "npm run build:edgeone && npm run test:api:edgeone && node scripts/check-edgeone-runtime.mjs && node --test tests/edgeone-adapter.test.mjs tests/data-release.test.mjs tests/font-subsets.test.mjs tests/map-model.test.mjs",
     "data:publish": "node scripts/data-release.mjs",
     "test:geodns": "node --test tests/geodns-preflight.test.mjs",
     "test:session": "node --test tests/same-host-session.test.mjs",
@@ -39,6 +39,7 @@
     "fonts:generate": "python scripts/font-subsets.py generate",
     "check:dual:assets": "node --test tests/dual-assets.test.mjs && node scripts/sync-dual-assets.mjs && node build.js --artifacts-only && node scripts/build-edgeone.mjs --artifacts-only",
     "test:production": "node --test tests/production-deploy.test.mjs",
+    "bench:map": "node scripts/benchmark-map.mjs",
     "check:dual": "npm run check && npm run check:edgeone && npm run test:geodns && npm run test:session && npm run check:dual:assets && npm run test:production"
   },
   "author": "",
@@ -56,8 +57,6 @@
   "homepage": "https://github.com/Calvin-Xia/class1forever#readme",
   "devDependencies": {
     "@astrojs/check": "^0.9.10",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
     "echarts": "^6.1.0",
     "esbuild": "^0.28.2",
     "playwright": "^1.64.0",
@@ -66,9 +65,6 @@
   },
   "dependencies": {
     "@astrojs/cloudflare": "^13.7.0",
-    "@astrojs/react": "^4.4.2",
-    "astro": "^6.4.8",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "astro": "^6.4.8"
   }
 }

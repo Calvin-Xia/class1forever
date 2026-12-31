@@ -24,5 +24,9 @@ import Icon from './Icon.astro';
         <p id="cdn-error-title" class="cdn-error__title">地图加载失败</p>
         <p id="cdn-error-message" class="cdn-error__message">无法加载地图资源，请检查网络连接后刷新页面。</p>
         <button id="cdn-error-retry" class="cdn-error__retry" type="button">重新加载</button>
+        <details id="fallback-regions" class="cdn-error__regions">
+            <summary>查看各地公开人数</summary>
+            <div role="status"></div>
+        </details>
     </div>
 </div>

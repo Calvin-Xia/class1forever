@@ -1,16 +1,4 @@
-const PROVINCE_ALIASES = Object.freeze({
-    '北京市': '北京',
-    '天津市': '天津',
-    '上海市': '上海',
-    '重庆市': '重庆',
-    '内蒙古自治区': '内蒙古',
-    '广西壮族自治区': '广西',
-    '西藏自治区': '西藏',
-    '宁夏回族自治区': '宁夏',
-    '新疆维吾尔自治区': '新疆',
-    '香港特别行政区': '香港',
-    '澳门特别行政区': '澳门'
-});
+import { cityKey, provinceKey, registeredProvince } from './regions.mjs';
 
 const REQUIRED_FIELDS = ['name', 'school', 'city', 'province'];
 
@@ -36,7 +24,7 @@ function normalizeText(value, fieldName, contextLabel) {
 
 export function normalizeProvince(value, contextLabel = 'province') {
     const normalized = normalizeText(value, 'province', contextLabel);
-    return PROVINCE_ALIASES[normalized] || normalized;
+    return registeredProvince(normalized);
 }
 
 export function normalizeStudent(record, index = 0) {
@@ -67,23 +55,14 @@ export function normalizeStudents(records) {
 }
 
 export function buildPublicDataset(students) {
-    const provinces = {};
-    const provinceSet = new Set();
-    const citySet = new Set();
-
+    const provinces = Object.create(null);
+    let cities = 0;
     for (const student of students) {
-        provinceSet.add(student.province);
-        citySet.add(`${student.province}::${student.city}`);
-
-        if (!provinces[student.province]) {
-            provinces[student.province] = {
-                count: 0,
-                cities: {}
-            };
-        }
-
-        provinces[student.province].count += 1;
-        provinces[student.province].cities[student.city] = (provinces[student.province].cities[student.city] || 0) + 1;
+        const { province, city } = student;
+        const summary = provinces[province] ??= { count: 0, cities: Object.create(null) };
+        summary.count++;
+        if (!summary.cities[city]) cities++;
+        summary.cities[city] = (summary.cities[city] || 0) + 1;
     }
 
     return {
@@ -91,28 +70,17 @@ export function buildPublicDataset(students) {
         generatedAt: new Date().toISOString(),
         stats: {
             total: students.length,
-            provinces: provinceSet.size,
-            cities: citySet.size
+            provinces: Object.keys(provinces).length,
+            cities
         },
         provinces
     };
 }
 
 export function filterStudentsByRegion(students, region) {
-    const province = normalizeProvince(region.province, 'query');
-    const city = region.city ? normalizeText(region.city, 'city', 'query') : null;
-
-    return students.filter((student) => {
-        if (student.province !== province) {
-            return false;
-        }
-
-        if (city && student.city !== city) {
-            return false;
-        }
-
-        return true;
-    });
+    const province = provinceKey(normalizeProvince(region.province, 'query'));
+    const city = region.city ? cityKey(normalizeText(region.city, 'city', 'query')) : null;
+    return students.filter(student => provinceKey(student.province) === province && (!city || cityKey(student.city) === city));
 }
 
 export function sortPeople(people) {

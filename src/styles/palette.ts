@@ -2,7 +2,7 @@
  * 地图渲染与分享图共用的调色板（迁移自 `js/palette.js`，取值逐字不变）。
  *
  * 为什么是 TypeScript 模块而不是经典脚本 + 全局注册表：新站的地图与分享图由
- * TS/React 岛屿承载，可以正常 `import`，不再需要 `js/geo.js` 那种「经典脚本 +
+ * TypeScript 模块承载，可以正常 `import`，不再需要 `js/geo.js` 那种「经典脚本 +
  * `window.CMapPalette`」的绕路（那个绕路只是因为 `js/map.js` 不能用 import）。
  *
  * 两个真相源的分工：

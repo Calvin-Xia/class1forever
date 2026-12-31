@@ -1,7 +1,6 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
 import cloudflare from '@astrojs/cloudflare';
-import react from '@astrojs/react';
 
 /**
  * 迁移目标（ADR-0001）：Astro 6 SSR 全站挂 Cloudflare Worker。
@@ -24,7 +23,6 @@ export default defineConfig({
     // 构建/本地开发不建立远端绑定连接：CI 与本地都不应要求 Cloudflare 凭据。
     // wrangler.jsonc 里 KV 的 `remote: true` 仍对 `wrangler dev` 生效（与迁移前一致）。
     adapter: cloudflare({ remoteBindings: false }),
-    integrations: [react()],
     typescript: {
         // 只做类型检查，不产出声明文件（构建产物由 Astro 负责）。
         checkJs: false

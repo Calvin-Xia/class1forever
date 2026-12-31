@@ -81,6 +81,8 @@ export interface DetailsPayload {
 
 /** `GET /api/map/public` 的响应体：聚合数据展开后叠加三个开关字段。 */
 export interface PublicMapPayload extends PublicDataset {
+    /** HTTP X-Data-Release，未启用版本键时为空。 */
+    release?: string;
     /** 本次请求是否带有效会话。 */
     detailAccess: boolean;
     /** 服务端是否配齐了口令与会话密钥。 */

@@ -17,8 +17,7 @@
  *   南海诸岛在中国 GeoJSON 里有 `filename`，但仓库没有对应文件，点击时必须直接看
  *   聚合信息，而不是发一个必然 404 的请求。
  */
-export const CHINA_MAP_ID = 'cn/china';
-export const PROVINCE_MAP_PREFIX = 'cn/';
+import { CHINA_MAP_ID, PROVINCE_MAP_PREFIX } from './map-model';
 
 /** 仓库里确实存在 `js/province/<name>.js` 的省份（与 `js/geo.js` 同一份名单）。 */
 export const AVAILABLE_PROVINCE_FILES: readonly string[] = [

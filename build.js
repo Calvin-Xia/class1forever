@@ -550,7 +550,7 @@ if (!ciNodeVersion) {
 }
 
 const engineChecks = [{ label: 'package.json 自身 engines.node', range: engines.node }];
-for (const dependency of ['astro', 'wrangler', '@astrojs/cloudflare', '@astrojs/react']) {
+for (const dependency of ['astro', 'wrangler', '@astrojs/cloudflare']) {
     const manifestPath = `node_modules/${dependency}/package.json`;
     if (!exists(manifestPath)) {
         /* 不再静默 continue：少比对一条 engines 就等于门禁悄悄少一条约束。

@@ -15,6 +15,7 @@ import {
     normalizeStudents,
     sortPeople
 } from '../../shared/data-model.mjs';
+import { provinceKey } from '../../shared/regions.mjs';
 import type { DetailsPayload, Env, PublicDataset, Student } from './types';
 
 /** 归一化后的地区查询：省名过别名表，city 未指定时为 null。 */
@@ -99,7 +100,7 @@ export async function loadRawStudents(env: Env): Promise<Student[]> {
  */
 export function normalizeRegionQuery(region: { province: unknown; city?: unknown }): NormalizedRegion {
     return {
-        province: normalizeProvince(region.province, 'query') as string,
+        province: provinceKey(normalizeProvince(region.province, 'query')) as string,
         city: normalizeQueryCity(region.city)
     };
 }
@@ -107,9 +108,8 @@ export function normalizeRegionQuery(region: { province: unknown; city?: unknown
 /** 组装地区明细响应：规范化参数 → 读明细 → 过滤 → 排序。 */
 export async function buildDetailsPayload(
     env: Env,
-    region: { province: unknown; city?: unknown }
+    normalizedRegion: NormalizedRegion
 ): Promise<DetailsPayload> {
-    const normalizedRegion = normalizeRegionQuery(region);
     const students = await loadRawStudents(env);
     const people: Student[] = sortPeople(filterStudentsByRegion(students, normalizedRegion));
 

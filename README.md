@@ -129,7 +129,10 @@ Forked from [lvris/map](https://github.com/lvris/map)
   线上若已启用 `DATA_RELEASE_ID`，这两个固定键不会被读取。
 
 - `npm run data:upload:preview -- --release-id <id>`
-  上传预览环境数据到 Cloudflare KV（同样建议带 `--release-id`）。
+  按显式预览命名空间写入指定来源的数据。PR 演示请用 `npm run seed:preview`，它只写演示夹具。
+
+- `npm run bench:map`
+  在 `npm run build:edgeone` 后运行。它使用本地演示夹具、Playwright Chromium 和独立浏览器上下文，输出全国图 6,400 点查找与两种视口各 5 次冷启动的中位数。可设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指向本机 Edge。测量范围见[优化记录](docs/map-optimization.md)。
 
 ### 用真实聚合数据调试前端
 
@@ -297,6 +300,12 @@ PR 预览（方案 A）：同仓 PR 打开或更新时，`.github/workflows/prev
 - 本项目数据仅供内部使用，请勿外传。
 - 如果历史提交里出现过 `js/data.js` 或其他敏感文件，建议额外清理 Git 历史。
 - 更完整的 Cloudflare 配置、部署与排障说明见 `DEPLOYMENT.md`。
+
+### 查找地区和会话
+
+展开「地区一览」可搜索省份或已登记城市。全国视图输入「杭州」或「杭州市」均可直接打开该市详情。省内可搜索本地地区，切换视图后清空搜索。地图资源失败时，重试面板可单独读取公开人数，仍需公开接口可用。
+
+退出时立即隐藏明细。若网络请求失败，点击「退出未确认，点击重试」再次退出。未确认期间 Cookie 可能仍然有效，浏览器允许本地存储时，页面刷新后继续锁定查看入口。公开图和明细的版本不同会提示刷新。
 
 ### 无障碍与已知限制
 

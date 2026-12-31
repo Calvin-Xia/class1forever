@@ -87,6 +87,9 @@ if (!artifactsOnly) {
             return relative !== 'middleware.ts' && relative !== 'pages/api' && !relative.startsWith('pages/api/');
         }
     });
+    // Only the public region aliases are used in the browser.
+    fs.mkdirSync(path.join(stage, 'shared'), { recursive: true });
+    fs.copyFileSync(path.join(root, 'shared/regions.mjs'), path.join(stage, 'shared/regions.mjs'));
     // The unchanged geo loader resolves ../../js; copy only its generated geometry inputs.
     fs.mkdirSync(path.join(stage, 'js'), { recursive: true });
     fs.copyFileSync(path.join(root, 'js/china.js'), path.join(stage, 'js/china.js'));

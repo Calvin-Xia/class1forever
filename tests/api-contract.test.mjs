@@ -309,6 +309,19 @@ describe('GET /api/map/details', () => {
         assert.equal((await readJson(nullCity)).city, null);
     });
 
+    test('公开图的杭州与登记的杭州市按同一地区取详情', async () => {
+        for (const [province, city] of [['浙江省', '杭州'], ['浙江', '杭州市']]) {
+            const response = await api('/api/map/details?' + new URLSearchParams({ province, city }), {
+                headers: { cookie: sessionCookie }
+            });
+            assert.equal(response.status, 200);
+            const body = await readJson(response);
+            assert.equal(body.province, '浙江');
+            assert.equal(body.count, 2);
+            assert.deepEqual(body.people.map(person => person.city), ['杭州市', '杭州市']);
+        }
+    });
+
     test('失败态：不带会话 → 401 detail_auth_required', async () => {
         const response = await api('/api/map/details?province=%E5%8C%97%E4%BA%AC');
         assert.equal(response.status, 401);

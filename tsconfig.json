@@ -1,9 +1,6 @@
 {
     "extends": "astro/tsconfigs/strict",
     "compilerOptions": {
-        // React 岛屿（@astrojs/react）：Astro 用 react-jsx 运行时而非 classic。
-        "jsx": "react-jsx",
-        "jsxImportSource": "react",
         "baseUrl": ".",
         "paths": {
             "@/*": ["src/*"]

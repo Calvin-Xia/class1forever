@@ -14,18 +14,19 @@
  * 3. `initTapFallback(chart, …)` **必须在 chart 实例赋值之后**调用。
  */
 import { echarts } from './echarts';
-import { readSessionRevision } from './session-sync';
+import { fetchPublicData, normalizeApiErrorMessage } from './dialog-api';
+import { readSessionRevision, logoutPending } from './session-sync';
 import { loadMapFonts } from './map-fonts';
 import { createRegionProbe } from './map-probe';
 import { revealMapFatalError } from '../scripts/map-fatal-error';
 import type { EChartsType } from './echarts';
 import {
     CHINA_MAP_ID,
-    PROVINCE_MAP_PREFIX,
     REGION_SERIES_ID,
     BASE_ZOOM,
     ZOOM_MAX,
     ROAM_TOLERANCE_PX,
+    canonicalPublicData,
     buildNationalPoints,
     buildProvinceCatalog,
     buildProvincePoints,
@@ -154,50 +155,6 @@ function showFatalError(message: string, title?: string): void {
     revealMapFatalError(message, title);
 }
 
-function normalizeApiErrorMessage(error: unknown, fallback: string): string {
-    if (error && typeof error === 'object') {
-        const payload = (error as { payload?: { message?: unknown } }).payload;
-        if (payload && typeof payload.message === 'string' && payload.message) {
-            return payload.message;
-        }
-        const message = (error as { message?: unknown }).message;
-        if (typeof message === 'string' && message) {
-            return message;
-        }
-    }
-    return fallback;
-}
-
-interface ApiError extends Error {
-    status?: number;
-    payload?: unknown;
-}
-
-async function fetchJson(url: string, init?: RequestInit): Promise<PublicMapPayload> {
-    const requestInit: RequestInit = Object.assign({ credentials: 'same-origin' as const }, init || {});
-    const response = await fetch(url, requestInit);
-    let payload: unknown = null;
-
-    try {
-        payload = await response.json();
-    } catch (_error) {
-        payload = null;
-    }
-
-    if (!response.ok) {
-        const message =
-            payload && typeof payload === 'object' && typeof (payload as { message?: unknown }).message === 'string'
-                ? String((payload as { message: unknown }).message)
-                : `Request failed with status ${response.status}`;
-        const error: ApiError = new Error(message);
-        error.status = response.status;
-        error.payload = payload;
-        throw error;
-    }
-
-    return payload as PublicMapPayload;
-}
-
 /* ------------------------------------------------------------------ *
  * 公开数据（含 localStorage 缓存）
  * ------------------------------------------------------------------ */
@@ -228,7 +185,7 @@ function readPublicCache(): PublicMapPayload | null {
         if (!(cached as { provinces?: unknown }).provinces || !(cached as { stats?: unknown }).stats) {
             return null;
         }
-        return { ...cached as PublicMapPayload, detailAccess: false };
+        return canonicalPublicData({ ...cached as PublicMapPayload, detailAccess: false });
     } catch (_error) {
         return null;
     }
@@ -251,7 +208,7 @@ function applyPublicData(data: PublicMapPayload): void {
     state.publicData = data;
     setDetailModeState({
         available: Boolean(data.detailModeAvailable),
-        access: Boolean(data.detailAccess)
+        access: !logoutPending() && data.detailAccess === true
     });
     setMapState({ publicData: data, detailsHint: typeof data.detailsHint === 'string' ? data.detailsHint : '' });
     emitMapEvent(MAP_EVENT_NAMES.publicData, data);
@@ -518,12 +475,34 @@ function resetMapZoom(): void {
  * 下钻 / 返回 / 激活
  * ------------------------------------------------------------------ */
 
+// 同时只有最后一次选择能更新视野、关闭遮罩或报告错误。
+let pendingDrill: RegionPoint | null = null;
+let navigation = 0;
+
+function cancelDrill(): void {
+    if (!pendingDrill) return;
+    navigation++;
+    pendingDrill.loading = false;
+    pendingDrill = null;
+    hideMapLoading();
+}
+
+// 在字体网络等待期间建立查找索引，首次触摸和拖动无需同步扫描整张地图。
+function prepareMap(mapId: string, geo: GeoJson): Promise<void> {
+    const fonts = loadMapFonts(geo);
+    getMapBounds(mapId, geo);
+    return fonts;
+}
+
 async function drillIntoProvince(point: RegionPoint): Promise<void> {
     const filename = point && point.drilldownFile;
     if (!filename || point.loading) {
         return;
     }
 
+    cancelDrill();
+    const request = ++navigation;
+    pendingDrill = point;
     point.loading = true;
 
     // 「即将下钻」在**任何 await 之前**同步广播：抽屉侧据此先把自己收起来，
@@ -533,11 +512,11 @@ async function drillIntoProvince(point: RegionPoint): Promise<void> {
     showProvinceLoading(point.name);
 
     try {
-        const generation = bootGeneration;
         const geoJson = await loadProvinceGeo(filename);
-        await loadMapFonts(geoJson);
-        if (generation !== bootGeneration) return;
-        const mapId = PROVINCE_MAP_PREFIX + filename;
+        if (request !== navigation) return;
+        const mapId = provinceMapId(filename);
+        await prepareMap(mapId, geoJson);
+        if (request !== navigation) return;
         echarts.registerMap(mapId, geoJson as unknown as Parameters<typeof echarts.registerMap>[1]);
         hideMapLoading();
         applyMapView({
@@ -547,15 +526,20 @@ async function drillIntoProvince(point: RegionPoint): Promise<void> {
             showLabels: true
         });
     } catch (error) {
+        if (request !== navigation) return;
         hideMapLoading();
         console.error('Failed to load province map:', error);
         requestRegionActivation(point, 'public', '省级地图加载失败，请重试。');
     } finally {
-        point.loading = false;
+        if (request === navigation) {
+            point.loading = false;
+            pendingDrill = null;
+        }
     }
 }
 
 function drillUpToCountry(): void {
+    cancelDrill();
     if (!isActiveProvinceView()) {
         return;
     }
@@ -700,29 +684,12 @@ export function activateRegion(point: RegionPoint | null, source = 'external', i
 
     const canDrill = Boolean(point.drilldownFile) && !isActiveProvinceView();
 
-    if (intent === 'panel') {
+    if (canDrill && intent !== 'panel') {
+        void drillIntoProvince(point);
+    } else if (intent !== 'drill') {
+        cancelDrill();
         requestRegionActivation(point, source);
-        return;
     }
-
-    if (intent === 'drill') {
-        // 旧站 handleDrilldownClick：不可下钻就什么也不做（不关抽屉、不改视野）。
-        if (canDrill) {
-            drillIntoProvince(point).catch((error: unknown) => {
-                console.error('Drilldown failed:', error);
-            });
-        }
-        return;
-    }
-
-    if (canDrill) {
-        drillIntoProvince(point).catch((error: unknown) => {
-            console.error('Drilldown failed:', error);
-        });
-        return;
-    }
-
-    requestRegionActivation(point, source);
 }
 
 /* ------------------------------------------------------------------ *
@@ -735,7 +702,7 @@ function initChart(chinaGeo: GeoJson): EChartsType {
         throw new Error('页面缺少地图容器，请刷新页面重试。');
     }
 
-    // StrictMode / HMR 下 effect 可能跑两遍：同一容器已有实例时**不能**只把旧实例
+    // HMR 下初始化可能跑两遍：同一容器已有实例时**不能**只把旧实例
     // 塞回 state 就 return —— 那条早退路径会漏掉 `setMapState({ chart })`、TapFallback
     // 与 `map:ready`（旧实例上的 click/georoam 监听确实还在，但桥接快照里的 chart 是
     // null、触摸兜底根本没挂、分享按钮会在 ready 之前就拿到空 chart）。
@@ -855,7 +822,12 @@ function bindStaticUi(): void {
     state.disposers.push(() => document.removeEventListener('keydown', onKeydown));
 }
 
-async function loadApp(generation: number): Promise<void> {
+// 并行启动聚合、地图和字体。立即接住早到的失败，让已有公开缓存仍可先显示。
+function requestPublicData() {
+    return fetchPublicData().then(data => ({ data } as const), (error: unknown) => ({ error } as const));
+}
+
+async function loadApp(generation: number, sessionRevision: number, request: ReturnType<typeof requestPublicData>): Promise<void> {
     const cached = readPublicCache();
     let renderedFromCache = false;
 
@@ -870,13 +842,15 @@ async function loadApp(generation: number): Promise<void> {
     }
 
     try {
-        const sessionRevision = readSessionRevision();
-        const fresh = await fetchJson('/api/map/public');
+        const result = await request;
+        if ('error' in result) throw result.error;
+        const fresh = canonicalPublicData(result.data);
         if (generation !== bootGeneration) {
             return;
         }
         writePublicCache(fresh);
-        const cacheIsStale = !renderedFromCache || !cached || cached.generatedAt !== fresh.generatedAt;
+        const cacheIsStale = !renderedFromCache || !cached || cached.generatedAt !== fresh.generatedAt ||
+            cached.release !== fresh.release || JSON.stringify(cached.provinces) !== JSON.stringify(fresh.provinces);
 
         // 登录/退出发生在公开请求等待期间时，只更新聚合，不以旧响应覆盖新会话状态。
         applyPublicData(sessionRevision === readSessionRevision() ? fresh :
@@ -891,6 +865,7 @@ async function loadApp(generation: number): Promise<void> {
             refreshCurrentViewData();
         }
     } catch (error) {
+        if (generation !== bootGeneration) return;
         if (renderedFromCache) {
             console.warn('Failed to refresh public map data:', error);
             return;
@@ -901,7 +876,7 @@ async function loadApp(generation: number): Promise<void> {
 }
 
 let bootPromise: Promise<void> | null = null;
-/** 挂载代次：StrictMode / HMR 下的重复挂载不会让旧一轮的异步尾巴污染新实例。 */
+/** 挂载代次：HMR 下的重复挂载不会让旧一轮的异步尾巴污染新实例。 */
 let bootGeneration = 0;
 
 /**
@@ -914,8 +889,10 @@ export function bootMapIsland(): Promise<void> {
 
     const generation = ++bootGeneration;
     bootPromise = (async () => {
+        const revision = readSessionRevision();
+        const request = requestPublicData();
         const chinaGeo = await loadChinaGeo();
-        await loadMapFonts(chinaGeo);
+        await prepareMap(CHINA_MAP_ID, chinaGeo);
         if (generation !== bootGeneration) {
             return;
         }
@@ -923,10 +900,10 @@ export function bootMapIsland(): Promise<void> {
         initChart(chinaGeo);
         updateMapChrome();
         bindStaticUi();
-        await loadApp(generation);
+        await loadApp(generation, revision, request);
     })().catch((error: unknown) => {
         // 这一轮已经被新的挂载取代（`destroyMapIsland()` + 再次 `bootMapIsland()`，例如
-        // StrictMode / HMR）：既不能清掉新一轮的 bootPromise，也不能拿旧错误盖住新实例的
+        // HMR）：既不能清掉新一轮的 bootPromise，也不能拿旧错误盖住新实例的
         // 界面 —— 旧模块的收尾尾巴对新生命周期没有发言权。
         if (generation !== bootGeneration) {
             throw error;
@@ -943,6 +920,7 @@ export function bootMapIsland(): Promise<void> {
 
 /** 卸载（测试 / HMR 用）：移除监听并销毁图表实例。 */
 export function destroyMapIsland(): void {
+    cancelDrill();
     bootGeneration += 1;
     state.disposers.forEach((dispose) => dispose());
     if (state.chart) {
@@ -1009,7 +987,7 @@ export function readViewPoints(): RegionPoint[] {
 /* ------------------------------------------------------------------ *
  * 验收探针（只读；供 l3_parity / Playwright 证据脚本读运行时真实读数）
  *
- * 生产页也暴露 `window.__mapProbe`（见 src/components/MapCanvas.tsx），这是
+ * 生产页也暴露 `window.__mapProbe`（见 src/scripts/map-island-boot.ts），这是
  * **验收脚本契约**：`read / points / activate / state / events / hitTest /
  * regionPixels / bounds / whitelist` 九个字段只能加，不能改名或删除，
  * 页面自身不依赖探针。

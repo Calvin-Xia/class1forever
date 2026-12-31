@@ -16,7 +16,7 @@ export function watchSessionChanges(invalidate: () => void): {
         // 禁用 BroadcastChannel 的浏览器仍可用 storage 事件；两者都禁用时靠焦点复核。
     }
     const onStorage = (event: StorageEvent): void => {
-        if (event.key === CHANNEL) invalidate();
+        if (event.key === CHANNEL || event.key === LOGOUT_KEY) invalidate();
     };
     window.addEventListener('storage', onStorage);
     return {
@@ -34,4 +34,22 @@ export function watchSessionChanges(invalidate: () => void): {
             window.removeEventListener('storage', onStorage);
         }
     };
+}
+
+// 只记录「退出尚未确认」，不保存凭据或授权。存储被禁用时仍保护本页。
+const LOGOUT_KEY = 'classmap-logout-pending';
+let pending = false;
+
+export function logoutPending(): boolean {
+    try { return localStorage.getItem(LOGOUT_KEY) === '1' || pending; }
+    catch { return pending; }
+}
+
+export function markLogoutPending(value: boolean): void {
+    pending = value;
+    try {
+        if (value) localStorage.setItem(LOGOUT_KEY, '1');
+        else localStorage.removeItem(LOGOUT_KEY);
+        pending = false;
+    } catch { /* 当前标签保持内存状态。 */ }
 }

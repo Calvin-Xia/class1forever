@@ -24,15 +24,15 @@
 import { closeFocusScope, focusScopeDepth, openFocusScope } from './focus-scope';
 import type { FocusScopeEntry } from './focus-scope';
 import { renderDetailCard, renderLoadingCard } from './dialog-cards';
-import { fetchJson, fetchRegionDetails, normalizeApiErrorMessage, postLogout, postPassphrase } from './dialog-api';
-import { advanceSessionRevision, watchSessionChanges } from './session-sync';
+import { fetchPublicData, fetchRegionDetails, normalizeApiErrorMessage, postLogout, postPassphrase } from './dialog-api';
+import { advanceSessionRevision, logoutPending, markLogoutPending, watchSessionChanges } from './session-sync';
 import { renderPublicCardHtml } from './tooltip-card';
 import { getPointRegion } from './map-model';
 import type { RegionPoint } from './map-model';
 import { getMapState, MAP_EVENT_NAMES, onMapEvent, setDetailModeState, setOverlayOpenProbe } from './map-bridge';
 import type { DetailModeState, RegionActivationDetail } from './map-bridge';
 import { activateRegion } from './map-island';
-import type { DetailsPayload, PublicMapPayload } from './types';
+import type { DetailsPayload } from './types';
 import { initRegionLedger } from './region-ledger';
 import type { RegionLedgerController } from './region-ledger';
 
@@ -91,9 +91,11 @@ const state = {
     pendingPoint: null as RegionPoint | null,
     detailRequestVersion: 0,
     sessionVersion: 0,
+    loggingOut: false,
     sessionSync: null as ReturnType<typeof watchSessionChanges> | null,
     /** 上一次视野的省名：只有真正换视野（下钻/返回）才关抽屉，同视野刷新数据不关。 */
     lastProvince: null as string | null,
+    activeRelease: '' as string,
     disposers: [] as Array<() => void>,
     booted: false
 };
@@ -157,7 +159,7 @@ function updateSheetButtons(): void {
     }
 
     const detail = detailState();
-    if (!detail.available) {
+    if (!detail.available || logoutPending()) {
         dom.primaryButton.hidden = true;
     } else {
         dom.primaryButton.hidden = false;
@@ -400,9 +402,7 @@ async function handleAuthSubmit(event: Event): Promise<void> {
     event.preventDefault();
 
     const dom = ui();
-    if (!dom.authInput) {
-        return;
-    }
+    if (!dom.authInput || logoutPending() || dom.authSubmit?.disabled) return;
 
     const passphrase = dom.authInput.value.trim();
     if (!passphrase) {
@@ -447,10 +447,22 @@ async function handleAuthSubmit(event: Event): Promise<void> {
 }
 
 async function clearDetailSession(): Promise<void> {
+    if (state.loggingOut) return;
+    state.loggingOut = true;
+    markLogoutPending(true);
+    invalidateDetailAccess();
+    state.sessionSync?.notify();
     try {
         await postLogout();
+        markLogoutPending(false);
     } catch (error) {
         console.warn('Failed to clear detail session:', error);
+    } finally {
+        state.loggingOut = false;
+        if (state.booted) {
+            invalidateDetailAccess();
+            state.sessionSync?.notify();
+        }
     }
 }
 
@@ -461,6 +473,7 @@ function invalidateDetailAccess(): void {
     setDetailModeState({ access: false, enabled: false });
     updateDetailsButton();
     hideSensitive();
+    updateSheetButtons();
 }
 
 function revokeDetailAccess(message?: string): void {
@@ -485,7 +498,11 @@ async function showDetailSheetForPoint(point: RegionPoint): Promise<void> {
     try {
         const region = getPointRegion(point, activeProvince());
         // 每次通过当前线路鉴权，不复用另一条线路/旧会话留下的明细缓存。
-        const payload = await fetchRegionDetails(region);
+        const release = getMapState().publicData?.release ?? '';
+        const payload = await fetchRegionDetails(region, release);
+        if (release !== (getMapState().publicData?.release ?? '')) {
+            throw new Error('地图数据已更新，请重新选择地区。');
+        }
 
         if (requestVersion !== state.detailRequestVersion) {
             return;
@@ -527,7 +544,14 @@ function updateDetailsButton(): void {
     const detail = detailState();
 
     if (button) {
-        if (!detail.available) {
+        button.disabled = state.loggingOut;
+        if (state.loggingOut || logoutPending()) {
+            button.hidden = false;
+            button.dataset.active = 'false';
+            button.setAttribute('aria-pressed', 'false');
+            button.textContent = state.loggingOut ? '正在退出…' : '退出未确认，点击重试';
+            button.setAttribute('aria-label', button.textContent);
+        } else if (!detail.available) {
             button.hidden = true;
         } else {
             button.hidden = false;
@@ -545,21 +569,14 @@ function updateDetailsButton(): void {
 
 function toggleDetailMode(): void {
     const detail = detailState();
-    if (!detail.available) {
+    if (logoutPending() || detail.enabled) {
+        void clearDetailSession();
         return;
     }
-
+    if (!detail.available) return;
     if (!detail.access) {
         state.pendingPoint = null;
         openAuthModal('输入口令后即可查看同学信息。');
-        return;
-    }
-
-    if (detail.enabled) {
-        // 退出查看 = 结束口令会话：清除 Cookie 与本地缓存，再次查看需重新输入口令。
-        revokeDetailAccess();
-        state.sessionSync?.notify();
-        clearDetailSession().then(() => state.sessionSync?.notify());
         return;
     }
 
@@ -609,7 +626,7 @@ function bindEvents(): void {
         const onPrimary = (): void => {
             const point = state.currentPoint;
             const detail = detailState();
-            if (!point || !detail.available) {
+            if (!point || !detail.available || logoutPending()) {
                 return;
             }
 
@@ -708,7 +725,7 @@ function bindEvents(): void {
             }
 
             const mode = detailState();
-            if (mode.enabled && mode.access) {
+            if (mode.enabled && mode.access && !logoutPending()) {
                 showDetailSheetForPoint(point).catch((error: unknown) => {
                     console.error('Failed to show detail sheet for point:', error);
                 });
@@ -737,6 +754,13 @@ function bindEvents(): void {
 
     state.disposers.push(
         onMapEvent(MAP_EVENT_NAMES.publicData, () => {
+            const release = getMapState().publicData?.release ?? '';
+            if (state.activeRelease !== release) {
+                state.activeRelease = release;
+                state.detailRequestVersion++;
+                if (sheetIsActive()) closeSheet();
+                state.pendingPoint = null;
+            }
             updateDetailsButton();
         })
     );
@@ -814,11 +838,12 @@ export function bootDialogsIsland(): void {
         return;
     }
     state.booted = true;
+    state.activeRelease = getMapState().publicData?.release ?? '';
 
     state.ledger = initRegionLedger({
         getPoints: () => getMapState().view.points,
         getActiveProvince: () => activeProvince(),
-        getStats: () => getMapState().publicData?.stats || null,
+        getData: () => getMapState().publicData,
         getDetailState: () => detailState(),
         // intent 一路上传，不在这一层再判一次：「查看」= 轻点语义，「详情」= 强制开面板。
         activate: (point, source, intent) => activateRegion(point, source, intent)
@@ -836,9 +861,10 @@ export function bootDialogsIsland(): void {
         invalidateDetailAccess();
         const version = state.sessionVersion;
         try {
-            const payload = await fetchJson<PublicMapPayload>('/api/map/public');
+            if (logoutPending()) return;
+            const payload = await fetchPublicData();
             if (version !== state.sessionVersion) return;
-            setDetailModeState({ available: payload.detailModeAvailable, access: payload.detailAccess });
+            setDetailModeState({ available: payload.detailModeAvailable, access: !logoutPending() && payload.detailAccess === true });
         } catch { /* 当前线路无法确认时不显示旧明细。 */ }
     };
     const onVisibility = (): void => {
@@ -846,25 +872,18 @@ export function bootDialogsIsland(): void {
         else void recheckSession();
     };
     const onFocus = (): void => { void recheckSession(); };
+    const onPageShow = (event: PageTransitionEvent): void => {
+        if (event.persisted) onFocus();
+    };
     window.addEventListener('focus', onFocus);
-    window.addEventListener('pageshow', onFocus);
+    window.addEventListener('pageshow', onPageShow);
     document.addEventListener('visibilitychange', onVisibility);
     state.disposers.push(() => {
         window.removeEventListener('focus', onFocus);
-        window.removeEventListener('pageshow', onFocus);
+        window.removeEventListener('pageshow', onPageShow);
         document.removeEventListener('visibilitychange', onVisibility);
     });
     updateDetailsButton();
-
-    // 首屏就把状态同步给地图侧：地图与面板共用这一份 detailMode 快照
-    // （`available` / `access` 决定面板里的公开卡与详情卡，`enabled` 只决定默认展开哪一张）。
-    const publicData = getMapState().publicData;
-    if (publicData) {
-        setDetailModeState({
-            available: Boolean(publicData.detailModeAvailable),
-            access: Boolean(publicData.detailAccess)
-        });
-    }
 }
 
 export function destroyDialogsIsland(): void {
@@ -889,6 +908,6 @@ export function destroyDialogsIsland(): void {
     state.currentMode = 'public';
     state.pendingPoint = null;
     state.sessionVersion += 1;
-    state.detailRequestVersion = 0;
+    state.detailRequestVersion += 1;
     state.lastProvince = null;
 }

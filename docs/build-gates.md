@@ -48,7 +48,7 @@ npm run check
 | F 静态 | 对比度 + CSS token ↔ 画布调色板同值（`scripts/check-contrast.js`，39 项 = 21 对比度 + 13 同值 + 5 热力单调；同值含 `tokens.seal` ↔ `--color-accent-tertiary` 与 `tokens.highlight` ↔ `--color-highlight`） | 1 |
 | G 静态 | 自建 ECharts vendor 链已退役：产物/生成器文件不存在、`package.json` 无 `vendor:build`、CI 无同步步骤、没有任何地方**加载** `js/vendor/echarts.min.js`、`echarts` 依赖在位 | 7 |
 | H 静态 | `public/_headers` 与 `src/lib/security-headers.ts` 两处同源声明逐条（含 CSP 逐字）一致，防止静态资产与文档响应漂移 | 6、8 |
-| I 静态 | Node 版本门禁：`package.json` 的 `engines.node`、CI 的 `node-version` 与 `astro` / `wrangler` / `@astrojs/react` 的 engines 互相满足；遇到读不懂的 range 直接失败（不静默放过）。CI 的 `node-version` 若解析失败（如改成矩阵表达式）**立即收口退出**，不把 `null` 传进 `satisfies()`；某个依赖的 manifest 缺失时打印 warning（不再静默 `continue`），并提示先 `npm ci` | 5 |
+| I 静态 | Node 版本门禁：`package.json` 的 `engines.node`、CI 的 `node-version` 与 `astro` / `wrangler` 的 engines 互相满足；遇到读不懂的 range 直接失败（不静默放过）。CI 的 `node-version` 若解析失败（如改成矩阵表达式）**立即收口退出**，不把 `null` 传进 `satisfies()`；某个依赖的 manifest 缺失时打印 warning（不再静默 `continue`），并提示先 `npm ci` | 5 |
 | J | `astro check` 退出码 0 | 1 |
 | K | `astro build` 退出码 0（两个 astro 阶段都跑，类型错误不遮蔽产物扫描；任一失败最后统一退出 1） | 1 |
 | L 产物 | `dist/client/_headers` 必须包含 `public/_headers` 的全部内容，且额外内容只能是适配器注入的 `/_astro/*` 长缓存规则；`dist/server/wrangler.json` / `entry.mjs` 在位；客户端产物无明细键/密钥名/名单文件/vendor 加载；**任何 `dist/**` 文件里不得出现 `.dev.vars`** 或密钥类取值；服务端产物不得硬编码密钥字面量 | 4、6 |

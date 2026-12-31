@@ -4,6 +4,8 @@
  * 这里只做「GeoJSON + 公开聚合 → 数据点 / 索引 / 包围盒」的换算，方便单测与复用；
  * 图表装配在 `src/lib/chart-options.ts`，ECharts 实例与事件在 `src/lib/map-island.ts`。
  */
+import { cityKey, provinceKey } from '../../shared/regions.mjs';
+import type { EChartsType } from './echarts';
 import type { PublicMapPayload } from './types';
 import type { GeoFeature, GeoJson } from './geo-loader';
 
@@ -82,6 +84,23 @@ export function getPointRegion(point: RegionPoint | null | undefined, activeProv
 
 export function getPointCount(point: RegionPoint | null | undefined): number {
     return Number(point && point.value ? point.value : 0);
+}
+
+// 旧 KV 和浏览器缓存仍可能带全称或同时带两种写法，显示前合并，保留未识别地区。
+export function canonicalPublicData(data: PublicMapPayload): PublicMapPayload {
+    const provinces: PublicMapPayload['provinces'] = Object.create(null);
+    let cities = 0;
+    for (const [name, source] of Object.entries(data.provinces)) {
+        const province = provinceKey(name);
+        const target = provinces[province] ??= { count: 0, cities: Object.create(null) };
+        target.count += source.count;
+        for (const [label, count] of Object.entries(source.cities)) {
+            const city = cityKey(label);
+            if (!Object.hasOwn(target.cities, city)) cities++;
+            target.cities[city] = (target.cities[city] ?? 0) + count;
+        }
+    }
+    return { ...data, provinces, stats: { ...data.stats, provinces: Object.keys(provinces).length, cities } };
 }
 
 /** 公开数据里某个省的聚合：人数 + 有登记的城市数。 */
@@ -270,143 +289,151 @@ export function legendLayout(viewport: number): LegendLayout {
     };
 }
 
-const boundsCache = new Map<string, MapBounds | null>();
-
-/** 某个地图在数据坐标系里的包围盒（用于限制平移范围），按地图缓存。 */
-export function getMapBounds(mapId: string, geoJson: GeoJson | null): MapBounds | null {
-    if (boundsCache.has(mapId)) {
-        return boundsCache.get(mapId) ?? null;
+/** 容器内像素坐标 → 数据坐标；越界或换算失败返回 null。 */
+export function dataPointAt(chart: EChartsType, rect: DOMRect, clientX: number, clientY: number): [number, number] | null {
+    let dataPoint: number[] | number;
+    try {
+        dataPoint = chart.convertFromPixel({ seriesIndex: 0 }, [clientX - rect.left, clientY - rect.top]);
+    } catch (_error) {
+        return null;
     }
-
-    let bounds: MapBounds | null = null;
-
-    if (geoJson && Array.isArray(geoJson.features)) {
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-
-        const visit = (node: unknown): void => {
-            if (!Array.isArray(node)) {
-                return;
-            }
-            if (typeof node[0] === 'number' && typeof node[1] === 'number') {
-                minX = Math.min(minX, node[0]);
-                maxX = Math.max(maxX, node[0]);
-                minY = Math.min(minY, node[1]);
-                maxY = Math.max(maxY, node[1]);
-                return;
-            }
-            for (let index = 0; index < node.length; index += 1) {
-                visit(node[index]);
-            }
-        };
-
-        geoJson.features.forEach((feature) => {
-            if (feature && feature.geometry) {
-                visit(feature.geometry.coordinates);
-            }
-        });
-
-        if (minX !== Infinity && minY !== Infinity) {
-            bounds = { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
-        }
+    if (!Array.isArray(dataPoint) || !isFinite(dataPoint[0]) || !isFinite(dataPoint[1])) {
+        return null;
     }
-
-    boundsCache.set(mapId, bounds);
-    return bounds;
+    return [dataPoint[0], dataPoint[1]];
 }
 
-/** 射线法：点是否落在环内。 */
-export function pointInRing(x: number, y: number, ring: ArrayLike<ArrayLike<number>>): boolean {
+type Vertex = [number, number];
+
+interface RingSlice {
+    name: string;
+    feature: number;
+    bounds: MapBounds;
+    ring: Vertex[];
+    edges: number[];
+}
+
+interface GeometryIndex {
+    bounds: MapBounds | null;
+    boxes: Array<MapBounds | null>;
+    rows: RingSlice[][];
+}
+
+// 按对象缓存，避免不同挂载或测试复用同一 mapId 时读到上一个对象的几何。
+const indexes = new WeakMap<GeoJson, GeometryIndex>();
+const ROWS = 256;
+
+function rowAt(bounds: MapBounds, y: number): number {
+    const height = bounds.maxY - bounds.minY || 1;
+    return Math.min(ROWS - 1, Math.max(0, Math.floor((y - bounds.minY) * ROWS / height)));
+}
+
+function extend(box: MapBounds | null, x: number, y: number): MapBounds {
+    if (!box) return { minX: x, minY: y, maxX: x, maxY: y };
+    box.minX = Math.min(box.minX, x);
+    box.minY = Math.min(box.minY, y);
+    box.maxX = Math.max(box.maxX, x);
+    box.maxY = Math.max(box.maxY, y);
+    return box;
+}
+
+/** 统一计算拖动边界、探针细扫框和射线候选边。只索引外环，保持原命中语义。 */
+function geometryIndex(geo: GeoJson): GeometryIndex {
+    const cached = indexes.get(geo);
+    if (cached) return cached;
+    const index: GeometryIndex = { bounds: null, boxes: [], rows: Array.from({ length: ROWS }, () => []) };
+    const rings: Omit<RingSlice, 'edges'>[] = [];
+    geo.features?.forEach((feature, i) => {
+        const name = normalizeRegionToken(feature.properties?.name);
+        const geometry = feature.geometry;
+        const polygons = geometry?.type === 'Polygon' ? [geometry.coordinates]
+            : geometry?.type === 'MultiPolygon' && Array.isArray(geometry.coordinates) ? geometry.coordinates : [];
+        let box: MapBounds | null = null;
+        for (const polygon of polygons) {
+            if (!Array.isArray(polygon)) continue;
+            for (const ring of polygon) {
+                if (!Array.isArray(ring)) continue;
+                let bounds: MapBounds | null = null;
+                for (const [x, y] of ring) bounds = extend(bounds, x, y);
+                if (!bounds) continue;
+                box = extend(extend(box, bounds.minX, bounds.minY), bounds.maxX, bounds.maxY);
+                if (ring === polygon[0] && name) rings.push({ name, feature: i, bounds, ring });
+            }
+        }
+        index.boxes.push(box);
+        if (box) {
+            index.bounds = extend(extend(index.bounds, box.minX, box.minY), box.maxX, box.maxY);
+        }
+    });
+
+    // 边可能跨行，两个端点所在的行也都包含。行内保持 feature → polygon 的原始顺序。
+    const bounds = index.bounds;
+    if (bounds) {
+        for (const item of rings) {
+            const { ring } = item;
+            const first = rowAt(bounds, item.bounds.minY);
+            const last = rowAt(bounds, item.bounds.maxY);
+            for (let row = first; row <= last; row++) index.rows[row].push({ ...item, edges: [] });
+            let previous = rowAt(bounds, ring[ring.length - 1][1]);
+            for (let i = 0; i < ring.length; i++) {
+                const current = rowAt(bounds, ring[i][1]);
+                for (let row = Math.min(current, previous); row <= Math.max(current, previous); row++) {
+                    const slices = index.rows[row];
+                    slices[slices.length - 1].edges.push(i);
+                }
+                previous = current;
+            }
+        }
+    }
+    indexes.set(geo, index);
+    return index;
+}
+
+export function getMapBounds(_mapId: string, geo: GeoJson | null): MapBounds | null {
+    return geo?.features ? geometryIndex(geo).bounds : null;
+}
+
+export function featureBoxes(geo: GeoJson | null): readonly (MapBounds | null)[] {
+    return geo?.features ? geometryIndex(geo).boxes : [];
+}
+
+function contains(slice: RingSlice, x: number, y: number): boolean {
+    const { bounds, ring, edges } = slice;
+    if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) return false;
     let inside = false;
-
-    for (let current = 0, previous = ring.length - 1; current < ring.length; previous = current, current += 1) {
-        const currentX = ring[current][0];
-        const currentY = ring[current][1];
-        const previousX = ring[previous][0];
-        const previousY = ring[previous][1];
-
-        if (
-            currentY > y !== previousY > y &&
-            x < ((previousX - currentX) * (y - currentY)) / (previousY - currentY) + currentX
-        ) {
+    for (const i of edges) {
+        const a = ring[i];
+        const b = ring[i === 0 ? ring.length - 1 : i - 1];
+        if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) {
             inside = !inside;
         }
     }
-
     return inside;
 }
 
-/**
- * 数据坐标 → **所有**命中的地区名，按 `geoJson.features` 的顺序（只判外环；
- * 飞地孔洞在点击精度内没有意义）。
- *
- * 为什么要「全部」：一个像素可能同时落在多个 feature 的环内（实测全国数据里
- * 「南海诸岛」本身就有两个 feature，120×120 采样确实出现同一像素命中两个的情况），
- * 而验收探针的网格扫描沿用旧实现「全部收下」的语义 —— 只取第一个会让某些地区的
- * 候选像素凭空消失。
- *
- * `accept` 是可选的**前置过滤**（网格扫描用它做包围盒粗筛）：回调只回答
- * 「这个 feature 还要不要判」，返回 false 表示「不可能命中」。它必须是既不过滤掉
- * 真正命中的几何、也不改变命中顺序的保守判定，否则结果会与全量判定不一致。
- */
-export function regionNamesAtDataPoint(
-    geoJson: GeoJson | null,
-    x: number,
-    y: number,
-    accept?: (feature: GeoFeature, index: number) => boolean
-): string[] {
-    if (!geoJson || !Array.isArray(geoJson.features)) {
-        return [];
-    }
+function candidates(geo: GeoJson | null, x: number, y: number): RingSlice[] {
+    if (!geo?.features || !Number.isFinite(x) || !Number.isFinite(y)) return [];
+    const { bounds, rows } = geometryIndex(geo);
+    if (!bounds || y < bounds.minY || y > bounds.maxY || x < bounds.minX || x > bounds.maxX) return [];
+    return rows[rowAt(bounds, y)];
+}
 
+/** 保留重叠 feature（包括同名的南海诸岛），同一 feature 的多个外环只算一次。 */
+export function regionNamesAtDataPoint(geo: GeoJson | null, x: number, y: number): string[] {
     const names: string[] = [];
-
-    for (let index = 0; index < geoJson.features.length; index += 1) {
-        const feature = geoJson.features[index];
-        if (accept && !accept(feature, index)) {
-            continue;
-        }
-
-        const name = normalizeRegionToken((feature.properties || {}).name);
-        if (!name) {
-            continue;
-        }
-
-        const geometry = feature.geometry || {};
-        const polygons: unknown[] =
-            geometry.type === 'Polygon'
-                ? [geometry.coordinates]
-                : geometry.type === 'MultiPolygon' && Array.isArray(geometry.coordinates)
-                  ? geometry.coordinates
-                  : [];
-
-        for (const polygon of polygons) {
-            if (!Array.isArray(polygon) || polygon.length === 0) {
-                continue;
-            }
-            const ring = polygon[0];
-            if (Array.isArray(ring) && ring.length > 0 && pointInRing(x, y, ring as ArrayLike<ArrayLike<number>>)) {
-                names.push(name);
-                break;
-            }
+    let lastHit = -1;
+    for (const slice of candidates(geo, x, y)) {
+        if (slice.feature !== lastHit && contains(slice, x, y)) {
+            names.push(slice.name);
+            lastHit = slice.feature;
         }
     }
-
     return names;
 }
 
-/**
- * 数据坐标 → 地区名（第一个命中的 feature，与 ECharts 的「最上层」判定不同：
- * 这里按 GeoJSON 顺序，触屏兜底只需要一个名字）。
- */
-export function regionNameAtDataPoint(
-    geoJson: GeoJson | null,
-    x: number,
-    y: number,
-    accept?: (feature: GeoFeature, index: number) => boolean
-): string | null {
-    const names = regionNamesAtDataPoint(geoJson, x, y, accept);
-    return names.length > 0 ? names[0] : null;
+export function regionNameAtDataPoint(geo: GeoJson | null, x: number, y: number): string | null {
+    for (const slice of candidates(geo, x, y)) {
+        if (contains(slice, x, y)) return slice.name;
+    }
+    return null;
 }

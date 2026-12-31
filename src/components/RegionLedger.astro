@@ -21,7 +21,9 @@ import Icon from './Icon.astro';
     </summary>
     <div class="region-ledger__body">
         <div class="region-ledger__controls">
-            <p class="region-ledger__note" id="region-ledger-note"></p>
+            <p class="region-ledger__note" id="region-ledger-note" role="status"></p>
+            <input id="region-search" class="region-ledger__search" type="search" aria-label="搜索地区"
+                placeholder="搜索省份或已登记城市" autocomplete="off" aria-controls="region-table-body" />
             <button
                 id="region-sort-btn"
                 class="chip region-ledger__sort"

@@ -5,7 +5,7 @@
  * Playwright 证据脚本要真点某个省份，就得先知道那个省的像素在哪），和图表生命周期
  * 无关，独立成模块既好读也避免了「探针逻辑和挂载逻辑混在一起」。
  *
- * **形状是契约**：生产页（`src/components/MapCanvas.tsx`）把本模块的
+ * **形状是契约**：生产页（`src/scripts/map-island-boot.ts`）把本模块的
  * `hitTestRegion` / `scanRegionPixels` 挂到 `window.__mapProbe` 上，外部验收脚本按
  * `read / points / activate / state / events / hitTest / regionPixels / bounds /
  * whitelist` 这九个字段读取。字段名或语义一改，脚本会静默拿到 `undefined` 而不是报错。
@@ -19,7 +19,7 @@
  */
 import type { EChartsType } from './echarts';
 import type { GeoJson } from './geo-loader';
-import { normalizeRegionToken, regionNameAtDataPoint, regionNamesAtDataPoint } from './map-model';
+import { dataPointAt, featureBoxes, type MapBounds, normalizeRegionToken, regionNameAtDataPoint, regionNamesAtDataPoint } from './map-model';
 
 export interface MapProbeContext {
     getChart(): EChartsType | null;
@@ -34,79 +34,6 @@ export interface RegionProbe {
     hitTestRegion(clientX: number, clientY: number): string | null;
     /** 网格扫描：可点地区的屏幕像素候选（按离候选集重心最近排序）。 */
     scanRegionPixels(step?: number, fineStep?: number): Record<string, Array<{ x: number; y: number }>>;
-}
-
-interface FeatureBox {
-    minX: number;
-    minY: number;
-    maxX: number;
-    maxY: number;
-}
-
-/** 容器内像素坐标 → 数据坐标；越界或换算失败返回 null。 */
-function dataPointAt(chart: EChartsType, rect: DOMRect, clientX: number, clientY: number): [number, number] | null {
-    let dataPoint: number[] | number;
-    try {
-        dataPoint = chart.convertFromPixel({ seriesIndex: 0 }, [clientX - rect.left, clientY - rect.top]);
-    } catch (_error) {
-        return null;
-    }
-    if (!Array.isArray(dataPoint) || !isFinite(dataPoint[0]) || !isFinite(dataPoint[1])) {
-        return null;
-    }
-    return [dataPoint[0], dataPoint[1]];
-}
-
-/**
- * 每个 feature 在数据坐标系里的包围盒，**下标与 `geoJson.features` 一一对应**
- * （没有名字或没有坐标的 feature 为 null，占位不塌缩）——网格扫描要靠这个下标
- * 把包围盒喂给 `regionNamesAtDataPoint` 的可选过滤器。
- */
-function collectFeatureBoxes(geoJson: GeoJson | null): Array<FeatureBox | null> {
-    if (!geoJson || !Array.isArray(geoJson.features)) {
-        return [];
-    }
-
-    return geoJson.features.map((feature) => {
-        const name = normalizeRegionToken((feature.properties || {}).name);
-        if (!name) {
-            return null;
-        }
-
-        const geometry = feature.geometry || {};
-        const polygons: unknown[] =
-            geometry.type === 'Polygon'
-                ? [geometry.coordinates]
-                : geometry.type === 'MultiPolygon' && Array.isArray(geometry.coordinates)
-                  ? geometry.coordinates
-                  : [];
-
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-
-        const visit = (node: unknown): void => {
-            if (!Array.isArray(node)) {
-                return;
-            }
-            if (typeof node[0] === 'number' && typeof node[1] === 'number') {
-                minX = Math.min(minX, node[0]);
-                maxX = Math.max(maxX, node[0]);
-                minY = Math.min(minY, node[1]);
-                maxY = Math.max(maxY, node[1]);
-                return;
-            }
-            node.forEach(visit);
-        };
-        polygons.forEach(visit);
-
-        return minX === Infinity ? null : { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
-    });
-}
-
-function boxContains(box: FeatureBox | null, x: number, y: number): boolean {
-    return Boolean(box && x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY);
 }
 
 export function createRegionProbe(context: MapProbeContext): RegionProbe {
@@ -142,7 +69,7 @@ export function createRegionProbe(context: MapProbeContext): RegionProbe {
         }
 
         const geoJson = context.getGeo(context.getActiveMapId());
-        const boxes = collectFeatureBoxes(geoJson);
+        const boxes = featureBoxes(geoJson);
         const rect = container.getBoundingClientRect();
         const candidates = new Map<string, Array<{ x: number; y: number }>>();
 
@@ -154,15 +81,6 @@ export function createRegionProbe(context: MapProbeContext): RegionProbe {
                 candidates.set(name, [{ x: x, y: y }]);
             }
         };
-
-        // 只对包围盒命中的 feature 做射线法：结果与全量判定完全一致（包围盒是几何的上界），
-        // 但省掉了绝大多数像素上「遍历所有省份的所有环」的开销。
-        //
-        // 这里用 `regionNamesAtDataPoint`（全部命中）而不是单个名字：旧实现就是一个像素
-        // 可以被多个地区同时收下（重叠的 feature，实测全国数据里「南海诸岛」有两个），
-        // 只取第一个会让某些地点的候选像素消失。
-        const regionNamesAt = (x: number, y: number): string[] =>
-            regionNamesAtDataPoint(geoJson, x, y, (_feature, index) => boxContains(boxes[index], x, y));
 
         const scanBox = (left: number, top: number, right: number, bottom: number, stepSize: number): void => {
             // 起点对齐到像素中心：step=1 时就是 x.5 网格，才可能命中只有 1px 的地块（澳门）。
@@ -186,7 +104,7 @@ export function createRegionProbe(context: MapProbeContext): RegionProbe {
                     }
 
                     // 与旧实现一致：一个像素可以被多个地区同时收下（重叠几何），不提前 break。
-                    regionNamesAt(dataPoint[0], dataPoint[1]).forEach((name) => push(name, x, y));
+                    regionNamesAtDataPoint(geoJson, dataPoint[0], dataPoint[1]).forEach((name) => push(name, x, y));
                 }
             }
         };
@@ -196,7 +114,7 @@ export function createRegionProbe(context: MapProbeContext): RegionProbe {
         // 第二轮：粗扫没找着的地区，在它自己的像素包围盒里细扫。
         // 小地块（澳门）可能只有 1px，所以这里用 step=1；区块很大时退到 2 控制成本。
         const features = geoJson && Array.isArray(geoJson.features) ? geoJson.features : [];
-        const namedBoxes = new Map<string, FeatureBox>();
+        const namedBoxes = new Map<string, MapBounds>();
         features.forEach((feature, index) => {
             const name = normalizeRegionToken((feature.properties || {}).name);
             const box = boxes[index];

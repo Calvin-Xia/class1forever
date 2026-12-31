@@ -37,6 +37,7 @@ export function revealMapFatalError(message: string, title?: string): void {
     }
 
     panel.style.display = 'flex';
+    document.querySelector<HTMLElement>('.page-wrapper')?.setAttribute('inert', '');
 
     // 面板盖住了地图，加载指示继续转只会让人以为还有救。
     if (loading) {
@@ -47,4 +48,29 @@ export function revealMapFatalError(message: string, title?: string): void {
     }
 
     retry?.focus({ preventScroll: true });
+
+    // 图表或其依赖无法加载时，用户仍可以主动读取公开人数。不能依赖地图模块。
+    const regions = document.querySelector<HTMLDetailsElement>('#fallback-regions');
+    const content = regions?.querySelector('div');
+    if (!regions || !content) return;
+    regions.ontoggle = async () => {
+        if (!regions.open || content.dataset.loaded) return;
+        content.textContent = '正在读取公开人数…';
+        try {
+            const response = await fetch('/api/map/public', { cache: 'no-store' });
+            if (!response.ok) throw new Error();
+            const data: import('../lib/types').PublicMapPayload = await response.json();
+            const rows = document.createDocumentFragment();
+            for (const [province, summary] of Object.entries(data.provinces)) {
+                const line = document.createElement('p');
+                const cities = Object.entries(summary.cities).map(([city, count]) => city + ' ' + count + ' 人');
+                line.textContent = province + ' ' + summary.count + ' 人（' + cities.join('、') + '）';
+                rows.appendChild(line);
+            }
+            content.replaceChildren(rows.childNodes.length ? rows : '暂无登记。');
+            content.dataset.loaded = 'true';
+        } catch {
+            content.textContent = '公开人数暂时无法读取，请收起后重试。';
+        }
+    };
 }
