@@ -378,12 +378,26 @@ export async function previewGet(base, pathname, send = fetch) {
     return { status: response.status, headers: Object.fromEntries(response.headers), bytes: Buffer.from(await response.arrayBuffer()) };
 }
 
+// 控制面 Success 先于边缘就绪。只重读暂时缺失的资源或已知的兼容首页，
+// 内容不符、鉴权失败和其他异常仍由调用方立即判定。绝不重发部署命令。
+export async function readEdgeoneResource(get, previousPage, delays = ASSET_VERIFY_DELAYS_MS) {
+    let response = await get();
+    for (const delay of delays.slice(1)) {
+        const stale = response.status === 200 && previousPage && response.bytes.equals(previousPage);
+        if (response.status !== 404 && !stale) break;
+        console.log(JSON.stringify({ phase: 'edgeone-read-retry', status: response.status, delay }));
+        await new Promise(resolve => setTimeout(resolve, delay));
+        response = await get();
+    }
+    return response;
+}
+
 async function verifyPreview() {
     const deployment = await deployEdgeone(path.join(ROOT, 'dist-edgeone/.edgeone'), 'edgeone-preview', 'preview');
-    const get = pathname => previewGet(deployment.url, pathname);
+    const get = pathname => readEdgeoneResource(() => previewGet(deployment.url, pathname));
     const before = read('before.json');
     const response = await get('/api/map/public');
-    check(response.status === 200 && response.headers['cache-control'] === 'no-store' && response.headers['x-data-release'] === before.public.release && isDeepStrictEqual(JSON.parse(response.bytes), before.public.data), 'PREVIEW_PUBLIC_API_MISMATCH');
+    check(response.status === 200 && response.headers['cache-control'] === 'no-store' && response.headers['x-data-release'] === before.public.release && isDeepStrictEqual(JSON.parse(response.bytes), before.public.data), `PREVIEW_PUBLIC_API_MISMATCH status=${response.status}`);
     assertEdgeonePage(await get('/'), expectedEdgeonePage(), { preview: true });
     const manifest = await get('/deployment-assets.json');
     check(manifest.status === 200 && isDeepStrictEqual(JSON.parse(manifest.bytes), read('assets.json')), 'PREVIEW_MANIFEST_MISMATCH');
@@ -553,9 +567,14 @@ export async function deploy(dependencies = {}) {
                 check(isDeepStrictEqual(await publicData(platform), before.public), 'FINAL_PUBLIC_DATA_CHANGED');
                 const manifest = await request(platform, '/deployment-assets.json');
                 check(manifest.status === 200 && isDeepStrictEqual(JSON.parse(manifest.bytes), read('assets.json')), 'FINAL_ASSET_MANIFEST_MISMATCH');
-                const page = await request(platform, '/');
-                check(page.status === 200, 'FINAL_PAGE_UNAVAILABLE');
-                if (platform === 'edgeone') assertEdgeonePage(page, expectedEdgeonePage());
+                if (platform === 'edgeone') {
+                    const expected = expectedEdgeonePage();
+                    const old = fs.readFileSync(path.join(WORK, 'previous-index.html'));
+                    const page = await readEdgeoneResource(() => request(platform, '/'), old.equals(expected) ? undefined : old);
+                    assertEdgeonePage(page, expected);
+                } else {
+                    check((await request(platform, '/')).status === 200, 'FINAL_PAGE_UNAVAILABLE');
+                }
             }
             await verifyAssets('edgeone'); record('final-runtime-verified', { stats: before.public.data.stats, preservedRoutes: state.routes.length, bindingsAndRoutesUnchanged });
         }

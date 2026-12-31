@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertEdgeonePage, coordinatedDeploy, deployEdgeone, deploymentCandidate, eoApi, previewGet, validateManifest, validatePreviousPage, responseDiagnostic, stageCompatibility, deploy, cloudflareState, edgeoneProject, edgeoneProductionDeployment, assertEdgeoneProductionUnchanged, assertMainNotSuperseded, assertProductionEnvironment, assertUnchangedSincePrepare, verifyAssets, classifyFailure } from '../scripts/production-deploy.mjs';
+import { assertEdgeonePage, coordinatedDeploy, deployEdgeone, deploymentCandidate, eoApi, previewGet, readEdgeoneResource, validateManifest, validatePreviousPage, responseDiagnostic, stageCompatibility, deploy, cloudflareState, edgeoneProject, edgeoneProductionDeployment, assertEdgeoneProductionUnchanged, assertMainNotSuperseded, assertProductionEnvironment, assertUnchangedSincePrepare, verifyAssets, classifyFailure } from '../scripts/production-deploy.mjs';
 
 const config = JSON.parse(fs.readFileSync(new URL('../config/production.json', import.meta.url), 'utf8'));
 const state = () => ({ release: 'prod_20261015_01', sessionNamespace: config.sessionNamespace, dataNamespace: config.dataNamespace, workersDev: true, previews: true, routes: [...config.routes.map(pattern => ({ pattern, script: config.worker })), { pattern: 'other.example/*', script: 'other-worker' }] });
@@ -257,6 +257,22 @@ test('EO preview uses only the signed origin of the matching Preview deployment'
         await assert.rejects(verify(url, { Env: 'Production' }), /EDGEONE_DEPLOYMENT_NOT_SUCCESS/);
         await assert.rejects(verify(url, {}, 'other-project'), /EDGEONE_PREVIEW_PROJECT_MISMATCH/);
     });
+});
+
+test('EO propagation retries only 404 and the exact prior page and never accepts a stale result', async () => {
+    const old = Buffer.from('old'), current = Buffer.from('new');
+    const stale = { status: 200, bytes: old };
+    const responses = [{ status: 404 }, stale, { status: 200, bytes: current }];
+    assertEdgeonePage(await readEdgeoneResource(() => responses.shift(), old, [0, 0, 0]), current);
+    let calls = 0;
+    const result = await readEdgeoneResource(() => { calls++; return stale; }, old, [0, 0]);
+    assert.equal(calls, 2);
+    assert.throws(() => assertEdgeonePage(result, current), /EDGEONE_PAGE_BUILD_MISMATCH/);
+    for (const response of [{ status: 403 }, { status: 200, bytes: Buffer.from('unexpected') }]) {
+        calls = 0;
+        assert.equal(await readEdgeoneResource(() => { calls++; return response; }, old, [0, 0]), response);
+        assert.equal(calls, 1);
+    }
 });
 
 test('EO preview accepts a direct response or one same-resource cookie exchange only', async () => {
