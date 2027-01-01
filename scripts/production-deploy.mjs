@@ -336,7 +336,12 @@ export async function deployEdgeone(directory, label, environment = 'production'
         check((host === prefix + 'edgeone.cool' || host === prefix + 'edgeone.run') &&
             base?.origin === `https://${host}` && !base.username && !base.password &&
             base.pathname === '/' && !base.hash, 'EDGEONE_PREVIEW_HOST_MISMATCH');
-        return { id, url: result.url };
+        // runCli 的输出用于落盘，查询参数已脱敏。重新为受信主机申请临时签名，
+        // 不依赖 CLI 在不同区域是否附带签名，也不把真实签名传回日志路径。
+        const access = await describe('DescribePagesEncipherToken', { Text: host });
+        check(access?.Token && access.Timestamp, 'EDGEONE_PREVIEW_ACCESS_MISSING');
+        base.search = new URLSearchParams({ eo_token: access.Token, eo_time: String(access.Timestamp) });
+        return { id, url: base.href };
     }
     return id;
 }

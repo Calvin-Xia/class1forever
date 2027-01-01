@@ -232,19 +232,25 @@ test('EO deploy accepts a successful production deployment through the injected 
 
 test('EO preview uses only the signed origin of the matching Preview deployment', async () => {
     const host = 'classmap-cn-dp123.edgeone.run';
-    const url = `https://${host}?eo_token=fixture&eo_time=123`;
+    const url = `https://${host}?eo_token=REDACTED&eo_time=123`;
+    const signed = `https://${host}/?eo_token=fresh%2Btoken&eo_time=456`;
     const record = { DeploymentId: 'dp123', Status: 'Success', Env: 'Preview', PreviewUrl: `https://${host}` };
     const verify = (address, overrides = {}, projectId = config.edgeoneProjectId) =>
         deployEdgeone(path.join(os.tmpdir(), 'classmap-package/.edgeone'), 'edgeone-preview', 'preview', {
             verifyProject: async () => ({ ProjectId: config.edgeoneProjectId }),
             run: () => JSON.stringify({ projectId, deploymentId: record.DeploymentId, url: address }),
-            describe: async () => ({ Deployments: [{ ...record, ...overrides }] })
+            describe: async (action, fields) => {
+                if (action === 'DescribePagesDeployments') return { Deployments: [{ ...record, ...overrides }] };
+                assert.equal(action, 'DescribePagesEncipherToken');
+                assert.deepEqual(fields, { Text: new URL(address).hostname });
+                return { Token: 'fresh+token', Timestamp: 456 };
+            }
         });
     await withEdgeoneCliEntry(async () => {
-        assert.deepEqual(await verify(url), { id: record.DeploymentId, url });
-        assert.deepEqual(await verify(url, { PreviewUrl: host }), { id: record.DeploymentId, url });
+        assert.deepEqual(await verify(url), { id: record.DeploymentId, url: signed });
+        assert.deepEqual(await verify(`https://${host}`, { PreviewUrl: host }), { id: record.DeploymentId, url: signed });
         const old = 'https://classmap-cn-dp123.edgeone.cool';
-        assert.equal((await verify(old, { PreviewUrl: old })).url, old);
+        assert.equal((await verify(old, { PreviewUrl: old })).url, signed.replace('edgeone.run', 'edgeone.cool'));
         for (const wrong of ['https://classmap-cn-dp123.example', 'https://classmap-cn-dp456.edgeone.run']) {
             await assert.rejects(verify(wrong, { PreviewUrl: wrong }), /EDGEONE_PREVIEW_HOST_MISMATCH/);
         }
